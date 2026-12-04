@@ -310,7 +310,11 @@ void draw_recent(const char* id, const std::deque<PacketRow>& rows) {
 
 }  // namespace
 
-void draw_page(PanelState& st, Monitor& monitor, const std::string& band, bool connected) {
+void draw_channel_coverage(const Snapshot& snapshot) {
+    draw_coverage(snapshot);
+}
+
+void draw_page(PanelState& st, Monitor& monitor, const std::string& band, bool connected, bool show_coverage) {
     const auto s = monitor.snapshot();
     const bool receiving = band == "wifi_2g4" || band == "wifi_both" || band == "coordinated";
     if (s.enabled) { if (ImGui::Button("Stop decoding")) monitor.enable(false); }
@@ -348,7 +352,8 @@ void draw_page(PanelState& st, Monitor& monitor, const std::string& band, bool c
     if (s.ble_evicted || s.zigbee_evicted)
         ImGui::TextColored(kWarn, "Oldest entries evicted at the list limits: BLE %llu, 802.15.4 %llu",
                            (unsigned long long)s.ble_evicted, (unsigned long long)s.zigbee_evicted);
-    if (ImGui::CollapsingHeader("Channel coverage")) draw_coverage(s);
+    if (show_coverage) ImGui::SetNextItemOpen(true);
+    if (ImGui::CollapsingHeader("Channel coverage")) draw_channel_coverage(s);
 
     const float avail = ImGui::GetContentRegionAvail().x;
     const float width = std::max(320.f, (avail - 12) / 2);

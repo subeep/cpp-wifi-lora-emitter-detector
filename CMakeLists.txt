@@ -70,6 +70,8 @@ file(GLOB APP_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.cpp)
 add_executable(rf_monitor_gui
   ${APP_SOURCES}
   src/gui/app_shell.cpp
+  src/gui/protocol_icon.cpp
+  src/gui/rf_workspace.cpp
   ${IMGUI_SOURCES}
 )
 
@@ -863,12 +865,12 @@ endif()
 # UI-only navigation qualification; no Scanner, SDR, worker or persisted store.
 if(WIFI_EGL_INCLUDE_DIR AND WIFI_EGL_LIBRARY)
   add_executable(test_gui_shell tests/test_gui_shell.cpp src/gui/app_shell.cpp
-    src/ml_inference.cpp src/ml_panel.cpp src/device_inventory.cpp src/device_inventory_panel.cpp src/wifi_frame.cpp
+    src/gui/rf_workspace.cpp src/gui/protocol_icon.cpp src/ml_inference.cpp src/ml_panel.cpp src/device_inventory.cpp src/device_inventory_panel.cpp src/wifi_frame.cpp
     ${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp ${IMGUI_DIR}/imgui_tables.cpp
     ${IMGUI_DIR}/imgui_widgets.cpp ${IMGUI_DIR}/backends/imgui_impl_opengl3.cpp)
   target_include_directories(test_gui_shell PRIVATE ${CMAKE_SOURCE_DIR}/src ${IMGUI_DIR} ${WIFI_EGL_INCLUDE_DIR})
   target_link_libraries(test_gui_shell PRIVATE OpenGL::GL ${WIFI_EGL_LIBRARY} dl)
-  target_link_libraries(test_gui_shell PRIVATE Threads::Threads)
+  target_link_libraries(test_gui_shell PRIVATE Threads::Threads rfmon_shortrange)
   target_compile_definitions(test_gui_shell PRIVATE PROJECT_ROOT_DIR="${CMAKE_SOURCE_DIR}")
   add_test(NAME gui_shell COMMAND test_gui_shell)
 endif()

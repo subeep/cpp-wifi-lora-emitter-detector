@@ -1271,7 +1271,17 @@ void Scanner::commit_lora_analysis(const std::vector<std::complex<float>>& iq_ra
         for(const auto& h:disallowed_heard)lora_rules_.note_disallowed_emitter(h.cluster,h.alias,double(now_ts),h.freq_hz);
         while(lora_devices_.size()>LORA_DEVICES_MAX)
             lora_devices_.erase(std::min_element(lora_devices_.begin(),lora_devices_.end(),[](const auto& a,const auto& b){return a.second.last_seen_ts<b.second.last_seen_ts;}));
-        for(auto& row:display_rows)lora_packet_log_.push_back(std::move(row));
+        for (size_t i = 0; i < display_rows.size(); ++i) {
+            auto& row = display_rows[i];
+            row.capture_seq = provenance.capture_seq;
+            row.capture_row = i;
+            row.capture_time_only = overflow || !row.capture_offset_s;
+            if (provenance.host_start_unix_s > 0) {
+                const double offset = row.capture_time_only ? 0.0 : *row.capture_offset_s;
+                row.host_time_ns = int64_t((provenance.host_start_unix_s + offset) * 1e9);
+            }
+            lora_packet_log_.push_back(std::move(row));
+        }
         trim_lora_packet_log(lora_packet_log_,LORA_DECODED_LOG_MAX,LORA_PACKET_LOG_MAX);
     }
     lora_security_->submit(lora_security::make_batch(provenance,iq_raw.size(),security_rows,skip_sync_check));
@@ -1568,6 +1578,9 @@ void Scanner::process_step_captures(const ScanStep& step, const std::string& ban
                 // either chain, with its capture position and RF
                 // context. submit() never blocks; a full queue drops
                 // and the loss is reported downstream.
+                WifiPacketRow row;
+                row.host_time_ns = rec.host_before_ns;
+                row.capture_time_only = true;
                 {
                     const wifi::DsssDecodeResult* d = dsss_decode && dsss_decode->fcs_valid ? &*dsss_decode : nullptr;
                     const bool ofdm_ok = result.mod == wifi::ModClass::OFDM && ofdm_decode.fcs_valid;
@@ -1575,6 +1588,10 @@ void Scanner::process_step_captures(const ScanStep& step, const std::string& ban
                         auto ev = wifi_security::make_frame_event(
                             rec, b.start, b.length, d ? "DSSS" : "OFDM", d ? 1 : ofdm_decode.rate_mbps,
                             d && dsss_policy.security_only, d ? d->mpdu : ofdm_decode.mpdu, true);
+                        if (ev.host_time_ns) {
+                            row.host_time_ns = *ev.host_time_ns;
+                            row.capture_time_only = false;
+                        }
                         if (d ? d->rf.has_value() : ofdm_decode.rf.has_value())
                             wifi_security::attach_rf_features(ev, d ? *d->rf : *ofdm_decode.rf);
                         ev.power_db = power_db;
@@ -1601,7 +1618,6 @@ void Scanner::process_step_captures(const ScanStep& step, const std::string& ban
                     }
                 }
 
-                WifiPacketRow row;
                 row.time = ts;
                 row.freq_mhz = real_channel_hz / 1e6;
                 row.channel = channel_num;
@@ -2030,6 +2046,7 @@ void Scanner::run_coordinated(const DeviceProfile& profile, std::optional<double
             for (const auto& slot : schedule.slots) {
                 CoordinatedSlotStatus s;
                 s.band = slot.band;
+                s.name = slot.name;
                 s.enabled = slot.enabled;
                 s.list_size = slot.visits.size();
                 coordinated_status_.slots.push_back(s);

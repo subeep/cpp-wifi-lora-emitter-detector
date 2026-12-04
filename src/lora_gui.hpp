@@ -46,7 +46,8 @@ void draw_lora_security_panel(const lora_security::Snapshot& snapshot);
 
 // LoRaWAN end devices named by CRC-valid frames.
 void draw_lora_device_table(const std::vector<LoraDeviceRow>& devices, const lora_rules::Snapshot& incidents,
-                            const std::vector<lora_master::LoraMasterRow>& emitters, float height);
+                            const std::vector<lora_master::LoraMasterRow>& emitters, float height,
+                            const std::string& select_address = {});
 // Persistent RF clusters with review labels, merge and reading history.
 void draw_lora_master_table(const std::vector<lora_master::LoraMasterRow>& rows,
                             const std::vector<LoraDeviceRow>& devices, const LoraTabActions& actions, float height,

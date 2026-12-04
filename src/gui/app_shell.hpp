@@ -1,13 +1,15 @@
 #pragma once
 #include "imgui.h"
+#include <array>
 #include <functional>
 #include <string>
 
 namespace rfmon::gui {
-enum class Page { Overview, Wifi24, Wifi5, ShortRange, Lora, Drones, Security, Captures, Settings, ModelInference, Count };
+enum class Page { Overview, Wifi24, Wifi5, ShortRange, Lora, Drones, Security, Captures, Settings, ModelInference, RfMonitor, RfTool, RfCoverage, Count };
+inline constexpr std::array advanced_pages = {Page::RfCoverage, Page::Wifi24, Page::ShortRange,
+                                              Page::Lora, Page::Security, Page::ModelInference};
 struct State {
-    Page page = Page::Overview;
-    bool setup_open = false;
+    Page page = Page::RfMonitor;
     bool legacy = false;
     bool compact = false;
     float scale = 1.0f;

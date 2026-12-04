@@ -18,7 +18,9 @@ struct PanelState {
     std::string export_dir, export_message;
 };
 
-void draw_page(PanelState& state, Monitor& monitor, const std::string& active_band, bool connected);
+void draw_page(PanelState& state, Monitor& monitor, const std::string& active_band, bool connected,
+               bool show_coverage = false);
+void draw_channel_coverage(const Snapshot& snapshot);
 // Bluetooth Remote ID broadcasts for the Drones page.
 void draw_remote_id_section(const Snapshot& snapshot);
 
