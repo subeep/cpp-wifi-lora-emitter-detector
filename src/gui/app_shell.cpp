@@ -72,6 +72,9 @@ void note(const char* text,bool warning) {
     ImGui::PushStyleColor(ImGuiCol_Text,warning?ImVec4(.98f,.73f,.38f,1):ImVec4(.67f,.76f,.84f,1));
     ImGui::TextWrapped("%s",text);ImGui::PopStyleColor();
 }
+float band_track_height() {
+    return 20.f * std::max(1.f, ImGui::GetFontSize() / 16.f);
+}
 void height_handle(const char* id,float& height) {
     ImGui::InvisibleButton(id,ImVec2(-1,8));
     const bool hot=ImGui::IsItemHovered()||ImGui::IsItemActive();
@@ -88,9 +91,9 @@ void draw_workspace(State& s,const Context& c,bool drones,const std::function<vo
     if (!drones && s.page == Page::Drones) s.page = Page::RfMonitor;
     const bool wide = ImGui::GetContentRegionAvail().x >= 500 * s.scale;
     const auto draw_navigation = [&](float row_height) {
-        const auto active = s.page == Page::Drones || s.page == Page::Captures || s.page == Page::Settings
+        const auto active = s.page == Page::Drones || s.page == Page::Settings
             ? s.page : Page::RfMonitor;
-        for (const auto page : {Page::RfMonitor, Page::Drones, Page::Captures, Page::Settings}) {
+        for (const auto page : {Page::RfMonitor, Page::Drones, Page::Settings}) {
             if (page == Page::Drones && !drones) continue;
             if (ImGui::Selectable(page_name(page), page == active, 0, {0, row_height})) s.page = page;
         }
@@ -121,7 +124,7 @@ void draw_workspace(State& s,const Context& c,bool drones,const std::function<vo
         ImGui::SameLine();
     }
     ImGui::BeginGroup();
-    const bool tool_page = s.page == Page::RfTool || s.page == Page::Wifi5 ||
+    const bool tool_page = s.page == Page::RfTool || s.page == Page::Wifi5 || s.page == Page::Captures ||
         std::find(advanced_pages.begin(), advanced_pages.end(), s.page) != advanced_pages.end();
     if (!s.legacy && tool_page && ImGui::Button("Home")) {
         s.page = Page::RfMonitor;

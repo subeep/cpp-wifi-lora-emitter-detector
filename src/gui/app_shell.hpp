@@ -34,6 +34,7 @@ void draw_workspace(State& state, const Context& context, bool drones_available,
 void draw_capabilities(bool drones_available, bool cyclo_available);
 bool section(const char* label, bool primary = false);
 void note(const char* text, bool warning = false);
+float band_track_height();
 // Drag handle under a table: changes `height` (clamped to 120..4000 px).
 void height_handle(const char* id, float& height);
 }

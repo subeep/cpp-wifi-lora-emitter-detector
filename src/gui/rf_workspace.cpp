@@ -169,14 +169,16 @@ void draw_band(State& state, const Inputs& input, const Actions& actions, const 
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const float width = ImGui::GetContentRegionAvail().x;
     const float line_height = ImGui::GetFrameHeight() + 2 * scale;
-    const float rail = origin.y + 3 * line_height + 4 * scale;
+    const float track_top = origin.y + 3 * line_height + 4 * scale;
+    const float track_bottom = track_top + band_track_height();
+    const float labels_y = track_bottom + 3 * scale;
     auto* draw = ImGui::GetWindowDrawList();
-    draw->AddRectFilled({origin.x, rail}, {origin.x + width, rail + 4 * scale},
+    draw->AddRectFilled({origin.x, track_top}, {origin.x + width, track_bottom},
                         ImGui::GetColorU32(ImGuiCol_FrameBg), 2 * scale);
     const auto low = frequency(band.low);
     const auto high = frequency(band.high);
-    draw->AddText({origin.x, rail + 6 * scale}, ImGui::GetColorU32(ImGuiCol_TextDisabled), low.c_str());
-    draw->AddText({origin.x + width - ImGui::CalcTextSize(high.c_str()).x, rail + 6 * scale},
+    draw->AddText({origin.x, labels_y}, ImGui::GetColorU32(ImGuiCol_TextDisabled), low.c_str());
+    draw->AddText({origin.x + width - ImGui::CalcTextSize(high.c_str()).x, labels_y},
                   ImGui::GetColorU32(ImGuiCol_TextDisabled), high.c_str());
 
     // A busy channel can produce hundreds of rows. Show a recent representative
@@ -191,7 +193,7 @@ void draw_band(State& state, const Inputs& input, const Actions& actions, const 
         const float opacity = enabled ? 1.f : .66f;
         auto ink = protocol_colour(row.protocol);
         ink.w = opacity;
-        draw->AddLine({x, rail - 4 * scale}, {x, rail + 4 * scale}, ImGui::GetColorU32(ink), 2 * scale);
+        draw->AddLine({x, track_top - 2 * scale}, {x, track_bottom + 2 * scale}, ImGui::GetColorU32(ink), 2 * scale);
         plotted = true;
         const auto mhz = frequency(row.mhz);
         const float button_width = protocol_button_width(mhz.c_str());
@@ -203,9 +205,9 @@ void draw_band(State& state, const Inputs& input, const Actions& actions, const 
                     return left < span.second + gap && left + button_width + gap > span.first;
                 })) continue;
             occupied[lane].emplace_back(left, left + button_width);
-            const float y = rail - (lane + 1) * line_height;
+            const float y = track_top - (lane + 1) * line_height;
             const ImVec2 end{std::clamp(x, left, left + button_width), y + ImGui::GetFrameHeight()};
-            draw->AddLine({x, rail}, end, ImGui::GetColorU32(ink));
+            draw->AddLine({x, track_top}, end, ImGui::GetColorU32(ink));
             ImGui::SetCursorScreenPos({left, y});
             ImGui::PushID(int(row.protocol));
             ImGui::PushID(mhz.c_str());
@@ -226,10 +228,10 @@ void draw_band(State& state, const Inputs& input, const Actions& actions, const 
             break;
         }
     }
-    if (!plotted) draw->AddText({origin.x, rail - line_height}, ImGui::GetColorU32(ImGuiCol_TextDisabled),
+    if (!plotted) draw->AddText({origin.x, track_top - line_height}, ImGui::GetColorU32(ImGuiCol_TextDisabled),
                                  "No marked observations");
     ImGui::SetCursorScreenPos(origin);
-    ImGui::Dummy({width, rail - origin.y + ImGui::GetTextLineHeight() + 6 * scale});
+    ImGui::Dummy({width, labels_y - origin.y + ImGui::GetTextLineHeight()});
 }
 
 void draw_bands(State& state, const Inputs& input, const Actions& actions) {

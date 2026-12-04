@@ -131,13 +131,13 @@ int main(int argc,char** argv) {
         click({first_row.x+ImGui::GetFontSize(),first_row.y+row_height/2+row*(row_height+style.ItemSpacing.y)});
     };
     frame(true);
+    require(text.find("Captures")==std::string::npos,"Captures still appears in the workspace sidebar");
     for (const auto* label : {"Wi-Fi enrolment", "Bluetooth & Zigbee tools", "LoRaWAN devices", "LoRa RF emitters"})
         require(text.find(label)==std::string::npos,"Devices still shows a protocol shortcut below the bands");
     rf_state.view=rf::View::Activity;
     rf_state.selected=observations[1];
     click_sidebar(1);require(state.page==Page::Drones,"Drones workspace did not open");
-    click_sidebar(2);require(state.page==Page::Captures,"Captures workspace did not open");
-    click_sidebar(3);require(state.page==Page::Settings,"Settings workspace did not open");
+    click_sidebar(2);require(state.page==Page::Settings,"Settings workspace did not open");
     click_sidebar(0);
     require(state.page==Page::RfMonitor && commands==0,"Workspace navigation changed receiver state");
     require(rf_state.view==rf::View::Activity && rf_state.selected && rf_state.selected->key==observations[1].key,
