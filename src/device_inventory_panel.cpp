@@ -6,6 +6,7 @@
 #include <numeric>
 
 #include "gui/app_shell.hpp"
+#include "gui/protocol_icon.hpp"
 #include "imgui.h"
 
 namespace rfmon::devices {
@@ -60,14 +61,18 @@ bool less(const Device& a, const Device& b, int column) {
     return a.key < b.key;
 }
 
-void draw_filters(PanelState& st, const std::vector<Device>& devices) {
+void draw_filters(PanelState& st, const std::vector<Device>& devices, bool icons) {
     std::array<size_t, kTechnologies> per{};
     for (const auto& d : devices) ++per[size_t(d.technology)];
     for (size_t t = 0; t < kTechnologies; ++t) {
-        if (t) ImGui::SameLine();
         char label[64];
         std::snprintf(label, sizeof label, "%s (%zu)", technology_name(Technology(t)), per[t]);
-        ImGui::Checkbox(label, &st.filter.show[t]);
+        if (t && ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x - ImGui::GetItemRectMax().x >
+                     ImGui::CalcTextSize(label).x + ImGui::GetFrameHeight() * (icons ? 2.f : 1.f)
+                     + 2 * ImGui::GetStyle().ItemSpacing.x)
+            ImGui::SameLine();
+        if (icons) gui::rf::protocol_checkbox(gui::rf::protocol_for(Technology(t)), label, &st.filter.show[t]);
+        else ImGui::Checkbox(label, &st.filter.show[t]);
     }
     ImGui::SameLine();
     if (ImGui::SmallButton("All")) st.filter.show.fill(true);
@@ -88,12 +93,19 @@ void draw_filters(PanelState& st, const std::vector<Device>& devices) {
     st.filter.seen_within_s = kRecency[st.recency].seconds;
 }
 
-void draw_inspector(const PanelState& st, const std::vector<Device>& devices, int64_t now) {
+void draw_inspector(const PanelState& st, const std::vector<Device>& devices, int64_t now,
+                    const DeviceActions& actions) {
     const auto it = std::find_if(devices.begin(), devices.end(), [&](const Device& d) { return d.key == st.selected; });
     if (it == devices.end()) return;
     const Device& d = *it;
     ImGui::SeparatorText("Selected device");
-    ImGui::Text("%s  %s%s%s", technology_name(d.technology), d.identifier.c_str(), d.name.empty() ? "" : "  ", d.name.c_str());
+    if (actions) {
+        gui::rf::protocol_text(gui::rf::protocol_for(d.technology), technology_name(d.technology));
+        ImGui::TextWrapped("%s%s%s", d.identifier.c_str(), d.name.empty() ? "" : "  ", d.name.c_str());
+    } else {
+        ImGui::TextWrapped("%s  %s%s%s", technology_name(d.technology), d.identifier.c_str(), d.name.empty() ? "" : "  ", d.name.c_str());
+    }
+    if (actions) actions(d);
     if (ImGui::BeginTable("Device details", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_Resizable)) {
         auto row = [](const std::string& k, const std::string& v) {
             ImGui::TableNextRow();
@@ -115,8 +127,8 @@ void draw_inspector(const PanelState& st, const std::vector<Device>& devices, in
 
 }  // namespace
 
-void draw_panel(PanelState& st, const std::vector<Device>& devices, int64_t now) {
-    draw_filters(st, devices);
+void draw_panel(PanelState& st, const std::vector<Device>& devices, int64_t now, const DeviceActions& actions) {
+    draw_filters(st, devices, bool(actions));
     std::vector<size_t> rows;
     for (size_t i = 0; i < devices.size(); ++i)
         if (matches(devices[i], st.filter, now)) rows.push_back(i);
@@ -127,21 +139,30 @@ void draw_panel(PanelState& st, const std::vector<Device>& devices, int64_t now)
                   "captures; LoRaWAN needs CRC-valid frames on the Sub-GHz band.");
         return;
     }
-    if (st.height <= 0) st.height = 320 * ImGui::GetStyle().FontScaleMain;
+    if (st.height <= 0) st.height = (actions ? 280.f : 320.f) * ImGui::GetStyle().FontScaleMain;
+    const bool split = actions && !st.selected.empty() &&
+        ImGui::GetContentRegionAvail().x >= 1120 * ImGui::GetStyle().FontScaleMain &&
+        ImGui::BeginTable("RF device list and details", 2, ImGuiTableFlags_SizingStretchProp);
+    if (split) {
+        ImGui::TableSetupColumn("List", ImGuiTableColumnFlags_WidthStretch, 2);
+        ImGui::TableSetupColumn("Details", ImGuiTableColumnFlags_WidthStretch, 1);
+        ImGui::TableNextColumn();
+    }
     // Resizable, reorderable, hideable (right-click a header) and sortable
     // columns; the handle below sets the height.
     constexpr auto flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_Resizable |
                            ImGuiTableFlags_Reorderable | ImGuiTableFlags_Hideable | ImGuiTableFlags_Sortable |
                            ImGuiTableFlags_ScrollX | ImGuiTableFlags_ScrollY;
-    if (ImGui::BeginTable("Combined devices", ColCount, flags, ImVec2(0, st.height))) {
-        ImGui::TableSetupColumn("Technology", ImGuiTableColumnFlags_WidthFixed, 130);
+    if (ImGui::BeginTable(actions ? "RF Monitor devices" : "Combined devices", ColCount, flags, ImVec2(0, st.height))) {
+        const auto extra = actions ? ImGuiTableColumnFlags_DefaultHide : ImGuiTableColumnFlags_None;
+        ImGui::TableSetupColumn("Technology", ImGuiTableColumnFlags_WidthFixed, actions ? 160 : 130);
         ImGui::TableSetupColumn("Identifier", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoHide, 190);
         ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthFixed, 190);
         ImGui::TableSetupColumn("Identifier kind", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_DefaultHide, 170);
-        ImGui::TableSetupColumn("Role", ImGuiTableColumnFlags_WidthFixed, 170);
-        ImGui::TableSetupColumn("Vendor", ImGuiTableColumnFlags_WidthFixed, 160);
+        ImGui::TableSetupColumn("Role", ImGuiTableColumnFlags_WidthFixed | extra, 170);
+        ImGui::TableSetupColumn("Vendor", ImGuiTableColumnFlags_WidthFixed | extra, 160);
         ImGui::TableSetupColumn("Channel", ImGuiTableColumnFlags_WidthFixed, 120);
-        ImGui::TableSetupColumn("Seen", ImGuiTableColumnFlags_WidthFixed, 80);
+        ImGui::TableSetupColumn("Seen", ImGuiTableColumnFlags_WidthFixed | extra, 80);
         ImGui::TableSetupColumn("Power", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_DefaultHide, 70);
         ImGui::TableSetupColumn("Last seen", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_DefaultSort |
                                 ImGuiTableColumnFlags_PreferSortDescending, 90);
@@ -163,7 +184,13 @@ void draw_panel(PanelState& st, const std::vector<Device>& devices, int64_t now)
                 ImGui::PushID(d.key.c_str());
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
-                if (ImGui::Selectable(technology_name(d.technology), st.selected == d.key, ImGuiSelectableFlags_SpanAllColumns))
+                const auto* label = technology_name(d.technology);
+                const bool selected = st.selected == d.key;
+                const auto flags = ImGuiSelectableFlags_SpanAllColumns;
+                const bool clicked = actions
+                    ? gui::rf::protocol_selectable(gui::rf::protocol_for(d.technology), label, selected, flags)
+                    : ImGui::Selectable(label, selected, flags);
+                if (clicked)
                     st.selected = st.selected == d.key ? std::string() : d.key;
                 ImGui::TableNextColumn(); ImGui::TextUnformatted(d.identifier.c_str());
                 ImGui::TableNextColumn();
@@ -182,8 +209,11 @@ void draw_panel(PanelState& st, const std::vector<Device>& devices, int64_t now)
         ImGui::EndTable();
     }
     gui::height_handle("##devices height", st.height);
-    ImGui::TextDisabled("Click a row to inspect it. Click a header to sort; right-click a header to show or hide columns.");
-    draw_inspector(st, devices, now);
+    if (actions) gui::note("Select a row for details. Right-click a header for optional columns.");
+    else ImGui::TextDisabled("Click a row to inspect it. Click a header to sort; right-click a header to show or hide columns.");
+    if (split) ImGui::TableNextColumn();
+    draw_inspector(st, devices, now, actions);
+    if (split) ImGui::EndTable();
 }
 
 }  // namespace rfmon::devices

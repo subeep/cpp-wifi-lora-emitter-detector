@@ -1,13 +1,15 @@
 #pragma once
 #include "imgui.h"
+#include <array>
 #include <functional>
 #include <string>
 
 namespace rfmon::gui {
-enum class Page { Overview, Wifi24, Wifi5, ShortRange, Lora, Drones, Security, Captures, Settings, ModelInference, Count };
+enum class Page { Overview, Wifi24, Wifi5, ShortRange, Lora, Drones, Security, Captures, Settings, ModelInference, RfMonitor, RfTool, RfCoverage, Count };
+inline constexpr std::array advanced_pages = {Page::RfCoverage, Page::Wifi24, Page::ShortRange,
+                                              Page::Lora, Page::Security, Page::ModelInference};
 struct State {
-    Page page = Page::Overview;
-    bool setup_open = false;
+    Page page = Page::RfMonitor;
     bool legacy = false;
     bool compact = false;
     float scale = 1.0f;
@@ -32,6 +34,7 @@ void draw_workspace(State& state, const Context& context, bool drones_available,
 void draw_capabilities(bool drones_available, bool cyclo_available);
 bool section(const char* label, bool primary = false);
 void note(const char* text, bool warning = false);
+float band_track_height();
 // Drag handle under a table: changes `height` (clamped to 120..4000 px).
 void height_handle(const char* id, float& height);
 }

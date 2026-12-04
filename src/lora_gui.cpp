@@ -470,7 +470,8 @@ void draw_lora_packet_table(const std::vector<LoraPacketRow>& packets, float hei
 }
 
 void draw_lora_device_table(const std::vector<LoraDeviceRow>& devices, const lora_rules::Snapshot& incidents,
-                            const std::vector<lora_master::LoraMasterRow>& emitters, float height) {
+                            const std::vector<lora_master::LoraMasterRow>& emitters, float height,
+                            const std::string& select_address) {
     ImGui::TextDisabled("End devices named by CRC-valid LoRaWAN frames this session. Structural: MIC not verified.");
     if (devices.empty()) {
         ImGui::TextDisabled("No LoRaWAN addresses decoded yet.");
@@ -478,6 +479,10 @@ void draw_lora_device_table(const std::vector<LoraDeviceRow>& devices, const lor
     }
     static ImGuiTextFilter filter;
     static std::string message;
+    if (!select_address.empty()) {
+        std::snprintf(filter.InputBuf, sizeof filter.InputBuf, "%s", select_address.c_str());
+        filter.Build();
+    }
     filter.Draw("Search##lora_devices", 240);
     ImGui::SameLine();
     std::vector<LoraDeviceRow> rows;

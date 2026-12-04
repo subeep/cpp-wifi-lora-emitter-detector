@@ -1,5 +1,6 @@
 // Exercises production navigation with real mouse/keyboard events, disconnected.
 #include "gui/app_shell.hpp"
+#include "gui/rf_workspace.hpp"
 #include "ml_panel.hpp"
 #include "device_inventory_panel.hpp"
 #include "imgui_internal.h"
@@ -27,7 +28,42 @@ int main(int argc,char** argv) {
     configure_font();apply_theme();ImGui_ImplOpenGL3_Init("#version 130");
     rfmon::ml::Inference inference;
     State state;Context ctx;ctx.radio="USRP X310";ctx.band="Wi-Fi 2.4 GHz";ctx.run="synthetic-display";
-    int commands=0;bool preview=false,stft_mode=false;ImVec2 command_center;std::string text;
+    rf::State rf_state;
+    const int64_t now=1793800000;
+    rfmon::WifiPacketRow beacon;
+    beacon.freq_mhz=2437; beacon.enrolment_source="fixture-beacon"; beacon.host_time_ns=(now-1)*1000000000;
+    beacon.frame_type="Mgmt/Beacon"; beacon.master_key="02:00:00:00:00:01";
+    rfmon::LoraPacketRow uplink;
+    uplink.freq_mhz=865.402; uplink.capture_seq=3; uplink.host_time_ns=(now-4)*1000000000; uplink.status="Decoded";
+    rfmon::shortrange::Snapshot short_range;
+    short_range.recent_ble.emplace_back();
+    short_range.recent_ble.front().channel=38;
+    short_range.recent_ble.front().host_ns=(now-3)*1000000000;
+    short_range.recent_ble.front().summary="Advertisement";
+    short_range.recent_zigbee.emplace_back();
+    short_range.recent_zigbee.front().channel=15;
+    short_range.recent_zigbee.front().host_ns=(now-2)*1000000000;
+    short_range.recent_zigbee.front().summary="Data frame";
+    const auto observations=rf::observations({beacon},{uplink},short_range);
+    require(observations.size()==4 && observations[0].mhz==2437 && observations[1].mhz==2425 &&
+            observations[2].mhz==2426 && observations[3].mhz==865.402,
+            "Observation center positions or ordering changed");
+    rfmon::wifi_security::SecuritySnapshot wifi_security;
+    rfmon::lora_rules::Snapshot lora_incidents;
+    rfmon::lora_security::Snapshot lora_coverage;
+    rfmon::CoordinatedStatus coordinated;
+    rfmon::ScannerStatus receiver;
+    const rf::Actions rf_actions{[](rf::Tool,const std::string&,uint64_t){},{},{},
+        [&](Page page){state.page=page;}};
+    const std::string scan_mode=rfmon::BAND_COORDINATED;
+    receiver.connected=true;
+    receiver.active_band=rfmon::BAND_WIFI_5G;
+    for (const auto* band : {rfmon::BAND_SUB_GHZ, rfmon::BAND_WIFI_2G4, rfmon::BAND_WIFI_5G}) {
+        auto& slot=coordinated.slots.emplace_back();
+        slot.band=band;
+        slot.enabled=true;
+    }
+    int commands=0;bool preview=false,stft_mode=false;ImVec2 command_center,rf_tabs;std::string text;
     rfmon::ml::Result stft_result;auto stft=std::make_shared<rfmon::ml::StftPreview>();
     stft->db_min=-100;stft->db_max=20;stft->pixels.resize(256*625);
     for(int f=0;f<256;++f)for(int t=0;t<625;++t)
@@ -37,7 +73,6 @@ int main(int argc,char** argv) {
     // Synthetic device rows (no receiver): one or two per technology.
     std::vector<rfmon::devices::Device> devices;
     rfmon::devices::PanelState devices_panel;
-    const int64_t now=1793800000;
     {
         using rfmon::devices::Technology;
         auto add=[&](Technology t,const char* id,const char* kind,const char* name,const char* role,const char* vendor,const char* ch,uint64_t n,int64_t age){
@@ -62,6 +97,15 @@ int main(int argc,char** argv) {
             if(section("Complete retained details",true))ImGui::TextUnformatted("Unavailable values remain unavailable; exact raw evidence retained.");
             }
             if(page==Page::Settings)draw_capabilities(true,true);
+            if(page==Page::RfMonitor || page==Page::RfCoverage) {
+                const rf::Inputs inputs{devices,observations,wifi_security,lora_incidents,lora_coverage,
+                    short_range,coordinated,receiver,scan_mode,10,now};
+                if (page==Page::RfCoverage) rf::draw_coverage(rf_state,inputs,rf_actions);
+                else {
+                    rf_tabs=ImGui::GetCursorScreenPos();
+                    rf::draw(rf_state,inputs,rf_actions);
+                }
+            }
             if(page==Page::ModelInference) {
                 if(stft_mode)rfmon::ml::draw_stft_preview(stft_result);
                 else rfmon::ml::draw_panel(inference,false,"wifi_2g4");
@@ -76,25 +120,62 @@ int main(int argc,char** argv) {
     };
     auto click=[&](ImVec2 pos){io.AddMousePosEvent(pos.x,pos.y);frame();io.AddMouseButtonEvent(0,true);frame();io.AddMouseButtonEvent(0,false);frame();};
     frame();frame();
-    // The production rail's first row begins after its WORKSPACES label.
-    int navigation_row=0;
-    for(int i=0;i<int(Page::Count);++i) {
-        if(static_cast<Page>(i)==Page::Wifi5)continue; // unified Wi-Fi workspace
-        ImGuiWindow* nav=nullptr;for(auto* w:ImGui::GetCurrentContext()->Windows)if(std::string(w->Name).find("/Navigation_")!=std::string::npos)nav=w;
-        require(nav,"Navigation child missing");
-        const float y=nav->DC.CursorStartPos.y+ImGui::GetTextLineHeightWithSpacing()+navigation_row++*(32+ImGui::GetStyle().ItemSpacing.y)+16;
-        click({nav->DC.CursorStartPos.x+70,y});
-        require(state.page==static_cast<Page>(i),"Navigation selected wrong page");
-        require(commands==0,"Navigation emitted command");
-    }
-    require(!inference.snapshot().enabled,"Navigation started inference");
-    state.page=Page::Settings;frame();
     const auto& style=ImGui::GetStyle();
-    const float setup_x=style.WindowPadding.x+ImGui::CalcTextSize("RF MONITOR").x+style.ItemSpacing.x+ImGui::CalcTextSize("/ Settings").x+style.ItemSpacing.x+(ImGui::CalcTextSize("Monitoring setup").x+2*style.FramePadding.x)/2;
-    click({setup_x,style.WindowPadding.y+ImGui::GetFrameHeight()/2});
-    require(state.setup_open && commands==0,"Monitoring setup must open without a command");
-    click({setup_x,style.WindowPadding.y+ImGui::GetFrameHeight()/2});
-    require(!state.setup_open && commands==0,"Closing setup must not issue command");
+    ImGuiWindow* sidebar=nullptr;
+    for (auto* window : ImGui::GetCurrentContext()->Windows)
+        if (std::string(window->Name).find("/Workspace navigation_")!=std::string::npos) sidebar=window;
+    require(sidebar,"Workspace sidebar missing");
+    const auto first_row=sidebar->DC.CursorStartPos;
+    const float row_height=ImGui::GetFrameHeight();
+    const auto click_sidebar=[&](int row){
+        click({first_row.x+ImGui::GetFontSize(),first_row.y+row_height/2+row*(row_height+style.ItemSpacing.y)});
+    };
+    frame(true);
+    require(text.find("Captures")==std::string::npos,"Captures still appears in the workspace sidebar");
+    for (const auto* label : {"Wi-Fi enrolment", "Bluetooth & Zigbee tools", "LoRaWAN devices", "LoRa RF emitters"})
+        require(text.find(label)==std::string::npos,"Devices still shows a protocol shortcut below the bands");
+    rf_state.view=rf::View::Activity;
+    rf_state.selected=observations[1];
+    click_sidebar(1);require(state.page==Page::Drones,"Drones workspace did not open");
+    click_sidebar(2);require(state.page==Page::Settings,"Settings workspace did not open");
+    click_sidebar(0);
+    require(state.page==Page::RfMonitor && commands==0,"Workspace navigation changed receiver state");
+    require(rf_state.view==rf::View::Activity && rf_state.selected && rf_state.selected->key==observations[1].key,
+            "Sidebar navigation discarded the selected activity");
+    require(!inference.snapshot().enabled,"Navigation started inference");
+    float advanced_x=rf_tabs.x;
+    for (const auto* label : {"Devices", "Activity", "Incidents (0)"})
+        advanced_x+=ImGui::CalcTextSize(label).x+2*style.FramePadding.x+style.ItemSpacing.x;
+    advanced_x+=ImGui::CalcTextSize("Advanced tools").x/2+style.FramePadding.x;
+    click({advanced_x,rf_tabs.y+row_height/2});
+    auto& popups=ImGui::GetCurrentContext()->OpenPopupStack;
+    require(!popups.empty() && popups.back().Window,"Advanced tools did not open");
+    frame(true);
+    require(text.find("Coverage")!=std::string::npos && text.find("Overview")==std::string::npos,
+            "Advanced tools menu contains the wrong destinations");
+    const auto first_tool=popups.back().Window->DC.CursorStartPos;
+    click({first_tool.x+ImGui::GetFontSize(),first_tool.y+ImGui::GetTextLineHeight()/2});
+    require(state.page==Page::RfCoverage && commands==0,"Advanced tools did not open Coverage");
+    const ImVec2 home{sidebar->Pos.x+sidebar->Size.x+style.ItemSpacing.x+style.FramePadding.x+
+        ImGui::CalcTextSize("Home").x/2,sidebar->Pos.y+row_height/2};
+    click(home);
+    require(state.page==Page::RfMonitor && rf_state.view==rf::View::Activity && rf_state.selected &&
+            rf_state.selected->key==observations[1].key && commands==0,
+            "Home did not return to the selected RF activity");
+    state.page=Page::Wifi24;
+    frame();
+    click(home);
+    require(state.page==Page::RfMonitor && commands==0,"Wi-Fi tools did not offer Home");
+    frame(true);
+    require(text.find("Advanced tools")!=std::string::npos && text.find("Coverage")==std::string::npos &&
+            text.find("Receiver setup")==std::string::npos,"RF Monitor tabs contain a duplicate destination");
+    require(text.find("Band activity")!=std::string::npos && text.find("2425")!=std::string::npos &&
+            text.find("Selected activity")!=std::string::npos,"Markers or activity inspector missing");
+    require(text.find("Z 2425")==std::string::npos && text.find("BLE 2426")==std::string::npos &&
+            text.find("W 2437")==std::string::npos && text.find("L 865.402")==std::string::npos,
+            "Band markers still render protocol abbreviations");
+    require(text.find("In scan plan")!=std::string::npos && text.find("Retained only")==std::string::npos,
+            "A coordinated receive visit was mistaken for the selected scan mode");
     click(command_center);require(commands==1,"Explicit action must issue exactly one command");
     ctx.stalled=true;ctx.overflow=true;ctx.error="Synthetic recording failure";frame(true);
     require(text.find("RX stalled")!=std::string::npos&&text.find("Synthetic recording failure")!=std::string::npos,"Material warnings hidden");
@@ -109,6 +190,9 @@ int main(int argc,char** argv) {
         state.legacy=true;frame();state.legacy=false;
         require(commands==1,"Scale/layout switch emitted command");
     }
+    io.DisplaySize={560,440};state.page=Page::RfMonitor;frame();frame();
+    require(commands==1,"Compact navigation emitted a receiver command");
+    io.DisplaySize={1280,800};
     preview=true;ctx.error.clear();ctx.stalled=false;ctx.overflow=false;
     state.page=Page::ModelInference;frame(true);
     require(text.find("DSP triage (observation only)")!=std::string::npos,"DSP observation control missing");
@@ -119,7 +203,9 @@ int main(int argc,char** argv) {
     stft_result.current=false;frame(true);
     require(text.find("Historical / stale")!=std::string::npos,"STFT staleness hidden");
     stft_result.current=true;
-    state.scale=1;apply_theme();io.DisplaySize={1600,1000};state.page=argc>2?Page::ModelInference:Page::Overview;frame();frame();
+    state.scale=1;apply_theme();io.DisplaySize={1600,1000};
+    state.page=argc<=2 ? Page::Overview : std::string(argv[2])=="rf" ? Page::RfMonitor : Page::ModelInference;
+    frame();frame();
     const auto start=std::chrono::steady_clock::now();for(int i=0;i<120;++i)frame();
     std::cout<<"Shell software-render average ms/frame: "<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()/120<<'\n';
     if(argc>1){glFinish();std::vector<unsigned char> bytes(1600*1000*3);glPixelStorei(GL_PACK_ALIGNMENT,1);glReadPixels(0,0,1600,1000,GL_RGB,GL_UNSIGNED_BYTE,bytes.data());std::ofstream out(argv[1],std::ios::binary);out<<"P6\n1600 1000\n255\n";for(int y=999;y>=0;--y)out.write(reinterpret_cast<const char*>(bytes.data()+y*1600*3),1600*3);}

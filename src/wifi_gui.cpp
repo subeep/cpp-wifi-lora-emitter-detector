@@ -200,9 +200,12 @@ void draw_wifi_packet_table(const std::vector<WifiPacketRow>& packets, float hei
 
 // Persistent identities and provisional clusters. Select a row for provenance,
 // advertised capabilities and the latest accepted RF reading.
-void draw_wifi_master_table(const std::vector<wifi_master::WifiMasterRow>& rows, float height, bool inline_inspector, const std::function<bool(wifi_master::EnrolmentCommand)>& command, int band) {
+void draw_wifi_master_table(const std::vector<wifi_master::WifiMasterRow>& rows, float height, bool inline_inspector,
+                            const std::function<bool(wifi_master::EnrolmentCommand)>& command, int band,
+                            const std::string& select_key) {
     if (rows.empty()) { ImGui::TextDisabled("No Wi-Fi identities or fingerprints recorded yet."); return; }
     static std::string selected;
+    if (!select_key.empty()) selected = select_key;
     struct MasterView { ImGuiTextFilter search; int filter=0; bool all_bands=false, clusters=false, candidates=false; std::string message, edit_key, pending_key, pending_action; char alias[129]={}, note[1025]={}; };
     static std::map<ImGuiID,MasterView> views;auto& v=views[ImGui::GetID("enrolment view")];
     v.search.Draw("Search master list",240);ImGui::SameLine();

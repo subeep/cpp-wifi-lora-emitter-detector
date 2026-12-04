@@ -70,6 +70,7 @@ struct ScannerStatus {
 // acquisition never waits for analysis.
 struct CoordinatedSlotStatus {
     std::string band;
+    std::string name;
     bool enabled = false;
     uint64_t visits = 0, valid_visits = 0, analysed_visits = 0, lane_drops = 0;
     double acquired_s = 0, analysed_s = 0;  // valid sample time / admitted sample time
@@ -148,6 +149,8 @@ struct WifiPacketRow {
     // this session on overlapping channels. A hint, not an identity.
     std::string phy_format;
     std::string network_hint;
+    int64_t host_time_ns = 0;
+    bool capture_time_only = false;
 };
 
 class Scanner {

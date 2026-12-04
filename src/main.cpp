@@ -18,6 +18,7 @@
 // explicit acquisition commands; existing Scanner and add-on ownership is retained.
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -39,6 +40,7 @@
 #endif
 #include "config.hpp"
 #include "gui/app_shell.hpp"
+#include "gui/rf_workspace.hpp"
 #include "ml_panel.hpp"
 #include "fingerprint.hpp"
 #include "lora_master.hpp"
@@ -242,6 +244,9 @@ void draw_device_table(const std::vector<DeviceRow>& devices, float height,
 }  // namespace
 
 int main() {
+    const char* data_dir = std::getenv("RF_MONITOR_DATA_DIR");
+    const std::filesystem::path data_root = data_dir && *data_dir ? std::filesystem::path(data_dir)
+                                                                 : std::filesystem::path(PROJECT_ROOT_DIR) / "data";
     glfwSetErrorCallback(GlfwErrorCallback);
     if (!glfwInit()) {
         std::fprintf(stderr, "Failed to initialize GLFW\n");
@@ -290,15 +295,12 @@ int main() {
     rfmon::symbol_timing::Monitor symbol_timing;
     symbol_timing.start();
     rfmon::drone_claims::Store drone_evidence;
-    rfmon::drone_claims::DetectionLog drone_log(
-        std::filesystem::path(PROJECT_ROOT_DIR) / "data" / "drone_detections.jsonl");
+    rfmon::drone_claims::DetectionLog drone_log(data_root / "drone_detections.jsonl");
     std::map<std::string, rfmon::drone_claims::Detection> drone_rows;
     // Carrier-offset measurements, one line each (checking them before they are used).
-    rfmon::drone_claims::OffsetLog drone_offset_log(
-        std::filesystem::path(PROJECT_ROOT_DIR) / "data" / "drone_offsets.jsonl");
+    rfmon::drone_claims::OffsetLog drone_offset_log(data_root / "drone_offsets.jsonl");
     rfmon::drone_claims::DroneTracks drone_tracks;
-    rfmon::drone_claims::DroneTrackLog drone_track_log(
-        std::filesystem::path(PROJECT_ROOT_DIR) / "data" / "drone_tracks.jsonl");
+    rfmon::drone_claims::DroneTrackLog drone_track_log(data_root / "drone_tracks.jsonl");
     rfmon::drone_claims::Clock::time_point last_drone_refresh{};
     std::set<std::string> unmapped_hint_candidates;
     rfmon::drone_claims::ClassifierSightings classifier_sightings;
@@ -306,7 +308,7 @@ int main() {
     bool classifier_only_rows = false;
     shortrange::PanelState shortrange_panel;
     devices::PanelState devices_panel;
-    shortrange_panel.export_dir = std::string(PROJECT_ROOT_DIR) + "/data/shortrange";
+    shortrange_panel.export_dir = (data_root / "shortrange").string();
 #ifdef RFMON_ENABLE_DJI_DRONEID
     drone::Addon drones; // Outlives scanner and its processing lane.
     // Extra DroneID-channel visits after a drone-link sighting (coordinated mode). Declared
@@ -340,7 +342,7 @@ int main() {
         if(!s.model_hash.empty())state.detail+=" | model "+s.model_hash.substr(0,12)+" / "+s.architecture;
         return state;
     };
-    Scanner scanner([&](const auto& iq, const auto& record) {
+    Scanner scanner(data_root.string(), [&](const auto& iq, const auto& record) {
                         drones.observe(iq, record); model_inference.observe(iq, record); shortrange_monitor.observe(iq, record); symbol_timing.observe(iq, record); },
                     [&](const auto& frame) { drones.remote_id.submit(frame); });
     scanner.set_droneid_followup(&droneid_followup);
@@ -355,9 +357,9 @@ int main() {
     const std::string recorder_default_dir = std::filesystem::exists("/media/sudeep/Storage")
         ? std::string("/media/sudeep/Storage/drone_universal_classifier/own_x310_labelled")
         : std::string(PROJECT_ROOT_DIR) + "/data/labelled_captures";
-    coordinated_panel.export_dir=std::string(PROJECT_ROOT_DIR)+"/data/drone_evidence";
+    coordinated_panel.export_dir = (data_root / "drone_evidence").string();
 #else
-    Scanner scanner([&](const auto& iq, const auto& record) { model_inference.observe(iq, record); shortrange_monitor.observe(iq, record); symbol_timing.observe(iq, record); });
+    Scanner scanner(data_root.string(), [&](const auto& iq, const auto& record) { model_inference.observe(iq, record); shortrange_monitor.observe(iq, record); symbol_timing.observe(iq, record); });
 #endif
     bool scanner_started = false;
     // Wi-Fi security monitor recording (opt-in). Applied on the next
@@ -378,6 +380,11 @@ int main() {
     double wifi_rate_msps = WIFI_2G4_SAMPLE_RATE_HZ / 1e6;
 
     gui::State ui;
+    gui::rf::State rf_workspace;
+    gui::rf::Tool rf_tool = gui::rf::Tool::WifiPackets;
+    std::string rf_tool_key;
+    uint64_t rf_tool_incident = 0;
+    bool rf_tool_entering = false;
     bool theme_dirty = false;
     SdrDeviceType selected_device = SdrDeviceType::B210;
     bool lora_laboratory_mode = false;
@@ -435,6 +442,8 @@ int main() {
         static std::vector<LoraDeviceRow> lora_devices;
         static lora_rules::Snapshot lora_incidents;
         static std::vector<devices::Device> inventory;
+        static shortrange::Snapshot short_range;
+        static std::vector<gui::rf::Observation> rf_observations;
         if(last_snapshot < 0 || ImGui::GetTime()-last_snapshot >= .2) {
             for(const auto& band : {BAND_SUB_GHZ,BAND_WIFI_2G4,BAND_WIFI_5G}) {
                 rf_rows[band]=scanner.snapshot(band);source_counts[band]=scanner.wifi_source_counts(band);
@@ -447,7 +456,7 @@ int main() {
             lora_rows=scanner.lora_packets();lora_identities=scanner.lora_master_snapshot();
             lora_devices=scanner.lora_devices();lora_incidents=scanner.lora_incidents();
             {   // Combined device list: one builder per source.
-                const auto short_range=shortrange_monitor.snapshot();
+                short_range=shortrange_monitor.snapshot();
                 const auto now_steady=std::chrono::steady_clock::now();
                 const int64_t now_unix=int64_t(std::time(nullptr));
                 inventory=devices::from_wifi(wifi_identities);
@@ -455,6 +464,7 @@ int main() {
                 add(devices::from_bluetooth(short_range,now_steady,now_unix));
                 add(devices::from_zigbee(short_range,now_steady,now_unix));
                 add(devices::from_lora(lora_devices));
+                rf_observations = gui::rf::observations(wifi_rows, lora_rows, short_range);
             }
             last_snapshot=ImGui::GetTime();
         }
@@ -506,7 +516,7 @@ int main() {
                 // One file per connection under data/wifi_security/, bounded
                 // to ~64 MB (current + one rotated file). Replay it with
                 // build/wifi_security_replay.
-                const std::filesystem::path dir = std::filesystem::path(PROJECT_ROOT_DIR) / "data" / "wifi_security";
+                const std::filesystem::path dir = data_root / "wifi_security";
                 std::error_code ec;
                 std::filesystem::create_directories(dir, ec);
                 std::time_t now = std::time(nullptr);
@@ -712,11 +722,12 @@ int main() {
             gui::note("Orange: LoRa-like | Named green row: decoded Wi-Fi AP | Narrowband: unverified BLE/Zigbee hint | Grey: unknown");
             draw_device_table(rf_rows[band],std::max(180.f,ImGui::GetContentRegionAvail().y-50),source_counts[band]);
         };
-        auto draw_security = [&] {
+        auto draw_security = [&](const char* requested_tab = nullptr, uint64_t incident = 0) {
             gui::note("Coverage and incidents span the current monitor run and retained store; they are not limited to the viewed Wi-Fi page.");
             draw_wifi_security_panel(*security,security_queue,run,wifi_security_recording,
-                std::max(360.f,ImGui::GetContentRegionAvail().y-30),ui.security_first?"Incidents":nullptr,
-                [&](const std::string& action,const std::string& key){scanner.wifi_security_command(action,key);},true);
+                std::max(360.f,ImGui::GetContentRegionAvail().y-30),
+                requested_tab ? requested_tab : ui.security_first ? "Incidents" : nullptr,
+                [&](const std::string& action,const std::string& key){scanner.wifi_security_command(action,key);},true,incident);
             ui.security_first=false;
         };
         auto draw_cyclo = [&](const std::string& band) {
@@ -728,6 +739,17 @@ int main() {
 #else
             gui::note("Experimental cyclostationary analysis is not compiled in this build.");
 #endif
+        };
+        auto draw_wifi_identities = [&](const std::string& key = std::string{}) {
+            gui::note("Persistent identities across bands. BSSIDs are claimed interfaces; clusters are provisional.");
+            const auto error = scanner.wifi_storage_error();
+            if (!error.empty()) gui::note(error.c_str(), true);
+            const auto health = scanner.wifi_enrolment_health();
+            if (health.dropped_batches)
+                gui::note(("INVENTORY INCOMPLETE: " + std::to_string(health.dropped_batches) + " enrolment batches dropped").c_str(), true);
+            ImGui::Text("Enrolment queue: %zu | %s", health.queued, health.command_result.c_str());
+            draw_wifi_master_table(wifi_identities, std::max(180.f, ImGui::GetContentRegionAvail().y - 100), true,
+                [&](wifi_master::EnrolmentCommand command) { return scanner.wifi_enrolment_command(std::move(command)); }, 0, key);
         };
         auto draw_wifi = [&](const std::string&) {
             static std::string wifi_mode = BAND_WIFI_2G4;
@@ -776,18 +798,40 @@ int main() {
                     draw_wifi_packet_table(viewed,std::max(180.f,ImGui::GetContentRegionAvail().y-110));ImGui::EndTabItem();
                 }
                 if(ImGui::BeginTabItem("Master list & enrolment")){
-                    gui::note("Persistent identities across bands. BSSIDs are claimed interfaces; clusters are provisional. No physical-device count.");
-                    auto error=scanner.wifi_storage_error();if(!error.empty())gui::note(error.c_str(),true);
-                    auto eh=scanner.wifi_enrolment_health();
-                    if(eh.dropped_batches)gui::note(("INVENTORY INCOMPLETE: "+std::to_string(eh.dropped_batches)+" enrolment batches dropped").c_str(),true);
-                    ImGui::Text("Enrolment queue: %zu | %s",eh.queued,eh.command_result.c_str());
-                    draw_wifi_master_table(wifi_identities,std::max(180.f,ImGui::GetContentRegionAvail().y-100),true,
-                        [&](wifi_master::EnrolmentCommand c){return scanner.wifi_enrolment_command(std::move(c));},0);ImGui::EndTabItem();
+                    draw_wifi_identities();ImGui::EndTabItem();
                 }
                 if(ImGui::BeginTabItem("Experimental link analysis")){draw_cyclo(band);ImGui::EndTabItem();}
                 if(ImGui::BeginTabItem("Coverage & limits")){gui::draw_capabilities(drones_available,cyclo_available);ImGui::EndTabItem();}
                 ImGui::EndTabBar();
             }ImGui::PopID();
+        };
+        const LoraTabActions lora_actions {
+            [&](std::vector<double> c){scanner.set_lora_channels(std::move(c));},
+            [&](bool on){scanner.set_lora_wideband_listen(on);},
+            [&](std::optional<double> r){scanner.set_lora_wideband_rate(r);},
+            [&](int id,const std::string& p,const std::string& a,const std::string& n){return scanner.set_lora_enrolment(id,p,a,n);},
+            [&](int into,int from){const bool ok=scanner.merge_lora_emitters(into,from);if(ok)lora_identities=scanner.lora_master_snapshot();return ok;},
+            [&](int id){return scanner.lora_emitter_history(id);},
+            [&](uint64_t id){const bool ok=scanner.acknowledge_lora_incident(id);lora_incidents=scanner.lora_incidents();return ok;},
+            [&]{scanner.clear_closed_lora_incidents();lora_incidents=scanner.lora_incidents();}
+        };
+        auto draw_lora_receiver = [&] {
+            LoraReceiverView view;
+            view.channels = scanner.lora_channels();
+            view.wideband = scanner.lora_wideband_listen();
+            view.wideband_rate_hz = scanner.lora_wideband_rate();
+            view.replaces_energy_scan = scanner.lora_capture_replaces_energy_scan();
+            view.locked_hz = scanner.lora_lock_freq();
+            view.capture_seconds = scanner.lora_capture_seconds();
+            view.plan = scanner.lora_listen_plan();
+            view.stats = scanner.lora_listen_stats();
+            view.now_steady_s = Scanner::now_steady_s();
+            std::vector<lora_plan::Observation> energy;
+            for (const auto& row : rf_rows[BAND_SUB_GHZ])
+                energy.push_back({row.freq_mhz * 1e6, row.bandwidth_khz * 1e3, row.power_db, row.hit_count,
+                                  row.protocol_guess.rfind("LoRa", 0) == 0});
+            view.suggestions = lora_plan::suggest(energy, view.channels);
+            draw_lora_receiver_panel(view, lora_actions);
         };
         auto draw_lora = [&] {
             // State warnings stay visible; standing caveats live in one collapsible block.
@@ -798,38 +842,20 @@ int main() {
             size_t open_incidents=0;for(const auto& i:lora_incidents.incidents)open_incidents+=i.open;
             if(open_incidents)gui::note(("LoRa security: "+std::to_string(open_incidents)+" open incident(s) - see the Security tab.").c_str(),true);
             draw_lora_interpretation_limits();
-            LoraTabActions actions;
-            actions.set_channels=[&](std::vector<double> c){scanner.set_lora_channels(std::move(c));};
-            actions.set_wideband=[&](bool on){scanner.set_lora_wideband_listen(on);};
-            actions.set_wideband_rate=[&](std::optional<double> r){scanner.set_lora_wideband_rate(r);};
-            actions.set_enrolment=[&](int id,const std::string& p,const std::string& a,const std::string& n){return scanner.set_lora_enrolment(id,p,a,n);};
-            actions.merge=[&](int into,int from){const bool ok=scanner.merge_lora_emitters(into,from);if(ok)lora_identities=scanner.lora_master_snapshot();return ok;};
-            actions.history=[&](int id){return scanner.lora_emitter_history(id);};
-            actions.acknowledge=[&](uint64_t id){const bool ok=scanner.acknowledge_lora_incident(id);lora_incidents=scanner.lora_incidents();return ok;};
-            actions.clear_closed=[&]{scanner.clear_closed_lora_incidents();lora_incidents=scanner.lora_incidents();};
             if(ImGui::BeginTabBar("LoRa views")) {
                 if(ImGui::BeginTabItem("Packets")){
                     draw_lora_packet_table(lora_rows,std::max(180.f,ImGui::GetContentRegionAvail().y-150));ImGui::EndTabItem();}
                 if(ImGui::BeginTabItem("LoRaWAN devices")){
                     draw_lora_device_table(lora_devices,lora_incidents,lora_identities,std::max(180.f,ImGui::GetContentRegionAvail().y-40));ImGui::EndTabItem();}
                 if(ImGui::BeginTabItem("RF emitters")){
-                    draw_lora_master_table(lora_identities,lora_devices,actions,std::max(180.f,ImGui::GetContentRegionAvail().y-40),
+                    draw_lora_master_table(lora_identities,lora_devices,lora_actions,std::max(180.f,ImGui::GetContentRegionAvail().y-40),
                                            scanner.lora_master_storage_error());ImGui::EndTabItem();}
                 const std::string security_tab=open_incidents?"Security ("+std::to_string(open_incidents)+")###lora_security":"Security###lora_security";
                 if(ImGui::BeginTabItem(security_tab.c_str())){
-                    draw_lora_incidents(lora_incidents,actions,std::max(160.f,ImGui::GetContentRegionAvail().y*0.45f));
+                    draw_lora_incidents(lora_incidents,lora_actions,std::max(160.f,ImGui::GetContentRegionAvail().y*0.45f));
                     draw_lora_security_panel(*scanner.lora_security_snapshot());ImGui::EndTabItem();}
                 if(ImGui::BeginTabItem("Receiver")){
-                    LoraReceiverView view;
-                    view.channels=scanner.lora_channels();view.wideband=scanner.lora_wideband_listen();
-                    view.wideband_rate_hz=scanner.lora_wideband_rate();view.replaces_energy_scan=scanner.lora_capture_replaces_energy_scan();
-                    view.locked_hz=scanner.lora_lock_freq();view.capture_seconds=scanner.lora_capture_seconds();
-                    view.plan=scanner.lora_listen_plan();view.stats=scanner.lora_listen_stats();view.now_steady_s=Scanner::now_steady_s();
-                    std::vector<lora_plan::Observation> energy;
-                    for(const auto& r:rf_rows[BAND_SUB_GHZ])
-                        energy.push_back({r.freq_mhz*1e6,r.bandwidth_khz*1e3,r.power_db,r.hit_count,r.protocol_guess.rfind("LoRa",0)==0});
-                    view.suggestions=lora_plan::suggest(energy,view.channels);
-                    draw_lora_receiver_panel(view,actions);ImGui::EndTabItem();}
+                    draw_lora_receiver();ImGui::EndTabItem();}
                 if(ImGui::BeginTabItem("RF observations")){draw_rf(BAND_SUB_GHZ);ImGui::EndTabItem();}
                 if(ImGui::BeginTabItem("Coverage & limits")){gui::draw_capabilities(drones_available,cyclo_available);ImGui::EndTabItem();}
                 ImGui::EndTabBar();
@@ -839,10 +865,14 @@ int main() {
         auto draw_captures = [&] {
             gui::note("LIVE save and OFFLINE results are separate. Source files remain read-only during review.");
             if (ImGui::CollapsingHeader("Save a LoRa IQ capture")) {
-                static char save_directory[1024] = PROJECT_ROOT_DIR "/data/lora_captures";
-                ImGui::InputText("Save under", save_directory, sizeof(save_directory));
+                static std::array<char, 1024> save_directory = [&] {
+                    std::array<char, 1024> path{};
+                    std::snprintf(path.data(), path.size(), "%s", (data_root / "lora_captures").c_str());
+                    return path;
+                }();
+                ImGui::InputText("Save under", save_directory.data(), save_directory.size());
                 ImGui::BeginDisabled(active_band != BAND_SUB_GHZ || !status.connected || scanner.lora_capture_pending() || !save_directory[0]);
-                if (ImGui::Button("Save next completed capture")) scanner.request_lora_capture_save(save_directory);
+                if (ImGui::Button("Save next completed capture")) scanner.request_lora_capture_save(save_directory.data());
                 ImGui::EndDisabled();
                 ImGui::TextWrapped("One capture per click, including recordings with no detections. IQ and settings are saved together. Requires a connected receiver.");
                 auto message = scanner.lora_capture_message();
@@ -868,6 +898,8 @@ int main() {
         const auto lora_health=scanner.lora_security_snapshot();if(!lora_health->recording_error.empty())context.error+=" LoRa recording: "+lora_health->recording_error;
         context.started=scanner_started;context.connected=status.connected;context.stalled=status.rx_stalled;
         context.overflow=status.last_overflow;context.cycles=status.cycle_count;context.incidents=security->incidents_open;
+        context.incidents += std::count_if(lora_incidents.incidents.begin(), lora_incidents.incidents.end(),
+                                           [](const auto& incident) { return incident.open; });
         context.recording=wifi_security_recording;context.run=run;
         context.recording_pending=scanner_started && record_wifi_security!=!wifi_security_recording.empty();
         context.laboratory=scanner.lora_laboratory_mode();
@@ -949,7 +981,7 @@ int main() {
             drone_track_log.record(drone_tracks.update(drone_rows, now));
         }
         gui::draw_workspace(ui,context,drones_available,[&](gui::Page page){
-            if(ui.setup_open || page==gui::Page::Settings || ui.legacy)draw_setup();
+            if(page==gui::Page::Settings || ui.legacy)draw_setup();
             const auto draw_symbol_timing = [&] {
                 using namespace rfmon::drone_claims;
                 ImGui::SeparatorText("Current drone detections");
@@ -1038,7 +1070,108 @@ int main() {
                     ImGui::EndTabBar();
                 }return;
             }
+            using gui::rf::Tool;
             switch(page){
+            case gui::Page::RfMonitor:
+            case gui::Page::RfCoverage: {
+                const gui::rf::Actions actions {
+                    [&](Tool tool, const std::string& key, uint64_t incident) {
+                        rf_tool = tool;
+                        rf_tool_key = key;
+                        rf_tool_incident = incident;
+                        rf_tool_entering = true;
+                        ui.page = gui::Page::RfTool;
+                    },
+                    [&](uint64_t id) { lora_actions.acknowledge(id); },
+                    lora_actions.clear_closed,
+                    [&](gui::Page destination) {
+                        ui.page = destination;
+                        if (destination == gui::Page::Security) ui.security_first = true;
+                    }
+                };
+                const auto coordinated = scanner.coordinated_status();
+                const gui::rf::Inputs inputs {inventory, rf_observations, *security, lora_incidents,
+                    *lora_health, short_range, coordinated, status, active_band, Scanner::now_steady_s(),
+                    int64_t(std::time(nullptr))};
+                if (page == gui::Page::RfCoverage) gui::rf::draw_coverage(rf_workspace, inputs, actions);
+                else gui::rf::draw(rf_workspace, inputs, actions);
+                break;
+            }
+            case gui::Page::RfTool: {
+                ImGui::PushID(int(rf_tool));
+                const float height = std::max(180.f, ImGui::GetContentRegionAvail().y - 70);
+                switch (rf_tool) {
+                case Tool::WifiIdentities:
+                    ImGui::SeparatorText("Wi-Fi enrolment");
+                    draw_wifi_identities(rf_tool_entering ? rf_tool_key : std::string{});
+                    break;
+                case Tool::ShortRange:
+                case Tool::ShortRangeCoverage:
+                    if (rf_tool_entering && !rf_tool_key.empty()) {
+                        const auto& ble = shortrange_panel.merge_rotating ? short_range.ble_grouped : short_range.ble;
+                        for (const auto& device : ble)
+                            if (device.address == rf_tool_key) {
+                                shortrange_panel.selected_ble = device.key;
+                                shortrange_panel.ble_filter[0] = 0;
+                                break;
+                            }
+                        for (const auto& device : short_range.zigbee)
+                            if (device.address == rf_tool_key) {
+                                shortrange_panel.selected_zigbee = device.key;
+                                shortrange_panel.zigbee_filter[0] = 0;
+                                break;
+                            }
+                    }
+                    ImGui::SeparatorText("Bluetooth & Zigbee");
+                    shortrange::draw_page(shortrange_panel, shortrange_monitor, active_band, status.connected,
+                                          rf_tool_entering && rf_tool == Tool::ShortRangeCoverage);
+                    break;
+                case Tool::LoraDevices:
+                    ImGui::SeparatorText("LoRaWAN devices");
+                    draw_lora_device_table(lora_devices, lora_incidents, lora_identities, height,
+                                           rf_tool_entering ? rf_tool_key : std::string{});
+                    break;
+                case Tool::WifiPackets:
+                    ImGui::SeparatorText("Wi-Fi packets");
+                    draw_wifi_packet_table(wifi_rows, height);
+                    break;
+                case Tool::LoraPackets:
+                    ImGui::SeparatorText("LoRa packets");
+                    draw_lora_packet_table(lora_rows, height);
+                    break;
+                case Tool::RfObservations: {
+                    ImGui::SeparatorText("RF observations");
+                    static int band = 0;
+                    ImGui::Combo("Display band", &band, "2.4 GHz\0" "5 GHz\0" "Sub-GHz\0");
+                    const std::string bands[] = {BAND_WIFI_2G4, BAND_WIFI_5G, BAND_SUB_GHZ};
+                    draw_rf(bands[band]);
+                    break;
+                }
+                case Tool::WifiSecurity:
+                case Tool::WifiCoverage:
+                    ImGui::SeparatorText("Wi-Fi security");
+                    draw_security(rf_tool_entering ? (rf_tool == Tool::WifiCoverage ? "Coverage" : "Incidents") : nullptr,
+                                  rf_tool_entering ? rf_tool_incident : 0);
+                    break;
+                case Tool::LoraSecurity:
+                    ImGui::SeparatorText("LoRa security");
+                    draw_lora_incidents(lora_incidents, lora_actions, std::max(160.f, height * .45f));
+                    draw_lora_security_panel(*lora_health);
+                    break;
+                case Tool::LoraReceiver:
+                    ImGui::SeparatorText("LoRa receiver");
+                    draw_lora_interpretation_limits();
+                    draw_lora_receiver();
+                    break;
+                case Tool::Experimental:
+                    ImGui::SeparatorText("Experimental link analysis");
+                    draw_cyclo(active_band);
+                    break;
+                }
+                rf_tool_entering = false;
+                ImGui::PopID();
+                break;
+            }
             case gui::Page::Overview:draw_overview();break;
             case gui::Page::Wifi24:draw_wifi(BAND_WIFI_2G4);break;
             case gui::Page::Wifi5:draw_wifi(BAND_WIFI_5G);break;
@@ -1080,7 +1213,7 @@ int main() {
                 if(drone_track_log.failed())in.problems.push_back("Could not write the drone track log.");
                 if(drone_offset_log.failed())in.problems.push_back("Could not write the carrier offset log.");
                 rfmon::drones_page::Actions act;
-                act.open_setup=[&]{ui.setup_open=true;};
+                act.open_setup=[&]{ui.page=gui::Page::Settings;};
                 act.open_model_inference=[&]{ui.page=gui::Page::ModelInference;};
                 act.start_recording=[&](const std::string& dir){
                     if(!labelled_recorder.start(dir))return;

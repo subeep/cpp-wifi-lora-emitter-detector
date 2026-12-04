@@ -16,6 +16,8 @@ const char* page_name(Page p) {
     case Page::Overview:return "Overview"; case Page::Wifi24:return "Wi-Fi";
     case Page::Wifi5:return "Wi-Fi"; case Page::ShortRange:return "Bluetooth & Zigbee"; case Page::Lora:return "LoRa";
     case Page::Drones:return "Drones"; case Page::Security:return "Security";
+    case Page::RfMonitor:return "RF Monitor";
+    case Page::RfCoverage:return "Coverage";
     case Page::Captures:return "Captures"; default:return "Settings";
     case Page::ModelInference:return "Model Inference";
     }
@@ -27,6 +29,7 @@ const char* page_purpose(Page p) {
     case Page::ShortRange:return "Bluetooth LE advertising and Zigbee / 802.15.4 addresses decoded from the 2.4 GHz captures.";
     case Page::Lora:return "RF observations, PHY hypotheses and provisional emitter clusters.";
     case Page::Drones:return "Drones seen now, the evidence behind each one, and the receiver coverage behind them.";
+    case Page::RfMonitor:case Page::RfCoverage:return "";
     case Page::Security:return "Suspected activity and the coverage needed to interpret it.";
     case Page::Captures:return "Existing capture and offline review workflows. Results stay separate from live evidence.";
     case Page::ModelInference:return "Optional experimental model predictions from existing capture workers.";
@@ -69,6 +72,9 @@ void note(const char* text,bool warning) {
     ImGui::PushStyleColor(ImGuiCol_Text,warning?ImVec4(.98f,.73f,.38f,1):ImVec4(.67f,.76f,.84f,1));
     ImGui::TextWrapped("%s",text);ImGui::PopStyleColor();
 }
+float band_track_height() {
+    return 20.f * std::max(1.f, ImGui::GetFontSize() / 16.f);
+}
 void height_handle(const char* id,float& height) {
     ImGui::InvisibleButton(id,ImVec2(-1,8));
     const bool hot=ImGui::IsItemHovered()||ImGui::IsItemActive();
@@ -79,15 +85,29 @@ void height_handle(const char* id,float& height) {
     if(ImGui::IsItemHovered())ImGui::SetTooltip("Drag to make the table taller or shorter");
 }
 void draw_workspace(State& s,const Context& c,bool drones,const std::function<void(Page)>& body) {
-    const float scale=s.scale;
     ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize);
     ImGui::Begin("RF Monitor workspace",nullptr,ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoMove|
         ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoCollapse);
-    ImGui::TextUnformatted("RF MONITOR");ImGui::SameLine();
-    ImGui::TextDisabled("/ %s",page_name(s.page));
-    ImGui::SameLine();if(ImGui::Button("Monitoring setup")) {s.setup_open=!s.setup_open;}
-    ImGui::SameLine();if(ImGui::Button("Security")) {s.page=Page::Security;s.security_first=true;}
-    if(s.legacy) {ImGui::SameLine();note("Legacy presentation");}
+    if (!drones && s.page == Page::Drones) s.page = Page::RfMonitor;
+    const bool wide = ImGui::GetContentRegionAvail().x >= 500 * s.scale;
+    const auto draw_navigation = [&](float row_height) {
+        const auto active = s.page == Page::Drones || s.page == Page::Settings
+            ? s.page : Page::RfMonitor;
+        for (const auto page : {Page::RfMonitor, Page::Drones, Page::Settings}) {
+            if (page == Page::Drones && !drones) continue;
+            if (ImGui::Selectable(page_name(page), page == active, 0, {0, row_height})) s.page = page;
+        }
+    };
+    if (s.legacy) {
+        ImGui::TextUnformatted("RF MONITOR"); ImGui::SameLine();
+        note("Legacy presentation");
+    } else if (!wide) {
+        ImGui::SetNextItemWidth(std::min(180 * s.scale, ImGui::GetContentRegionAvail().x));
+        if (ImGui::BeginCombo("##Workspace navigation", s.page == Page::RfTool ? "RF Monitor" : page_name(s.page))) {
+            draw_navigation(0);
+            ImGui::EndCombo();
+        }
+    }
     ImGui::TextWrapped("Receiver: %s | %s | Active band: %s | Step: %s | Cycles: %d",
         c.radio.c_str(),!c.started?"disconnected":!c.connected?"starting / not connected":c.stalled?"RX STALLED":"connected",
         band_label(c.band).c_str(),c.step.empty()?"not reported":c.step.c_str(),c.cycles);
@@ -97,30 +117,29 @@ void draw_workspace(State& s,const Context& c,bool drones,const std::function<vo
     if(c.laboratory)note("Nonstandard laboratory codecs are active.",true);
     ImGui::Separator();
     const float footer=ImGui::GetTextLineHeightWithSpacing()*2;
-    const bool narrow=ImGui::GetContentRegionAvail().x<1000*scale;
-    if(!s.legacy && narrow) {
-        if(ImGui::BeginCombo("Workspace",page_name(s.page))) {
-            for(int i=0;i<int(Page::Count);++i){auto p=static_cast<Page>(i);if(p==Page::Wifi5)continue;if(p==Page::Drones&&!drones)continue;
-                if(ImGui::Selectable(page_name(p),p==s.page)){s.page=p;if(p==Page::Security)s.security_first=true;}}
-            ImGui::EndCombo();
-        }
+    if (!s.legacy && wide) {
+        if (ImGui::BeginChild("Workspace navigation", {156 * s.scale, -footer}, ImGuiChildFlags_Borders))
+            draw_navigation(ImGui::GetFrameHeight());
+        ImGui::EndChild();
+        ImGui::SameLine();
     }
-    if(!s.legacy && !narrow) {
-        ImGui::BeginChild("Navigation",{170*scale,-footer},ImGuiChildFlags_Borders);
-        note("WORKSPACES");
-        for(int i=0;i<int(Page::Count);++i) {
-            auto p=static_cast<Page>(i);if(p==Page::Wifi5)continue;if(p==Page::Drones&&!drones)continue;
-            ImGui::PushID(i);if(ImGui::Selectable(page_name(p),p==s.page,0,{0,32*scale})) {
-                s.page=p;if(p==Page::Security)s.security_first=true;
-            }ImGui::PopID();
-        }
-        ImGui::Separator();note("Viewing pages does not change acquisition.");
-        ImGui::EndChild();ImGui::SameLine();
+    ImGui::BeginGroup();
+    const bool tool_page = s.page == Page::RfTool || s.page == Page::Wifi5 || s.page == Page::Captures ||
+        std::find(advanced_pages.begin(), advanced_pages.end(), s.page) != advanced_pages.end();
+    if (!s.legacy && tool_page && ImGui::Button("Home")) {
+        s.page = Page::RfMonitor;
+        ImGui::SetNextWindowScroll({0, 0});
     }
     ImGui::BeginChild("Page content",{0,-footer},ImGuiChildFlags_None,ImGuiWindowFlags_HorizontalScrollbar);
-    ImGui::SeparatorText(page_name(s.page));note(page_purpose(s.page));
+    if (s.page != Page::RfMonitor && s.page != Page::RfTool) {
+        ImGui::SeparatorText(page_name(s.page));
+        const char* purpose = page_purpose(s.page);
+        if (*purpose) note(purpose);
+    }
     body(s.page);
-    ImGui::EndChild();ImGui::Separator();
+    ImGui::EndChild();
+    ImGui::EndGroup();
+    ImGui::Separator();
     ImGui::TextWrapped("Recording: %s%s | Open incidents (store): %zu | Run: %s",
         c.recording.empty()?"off":c.recording.c_str(),c.recording_pending?" (configuration changes apply on reconnect)":"",
         c.incidents,c.run.empty()?"not reported":c.run.c_str());

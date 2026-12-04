@@ -386,7 +386,7 @@ void baselines_tab(const SecuritySnapshot& s, float height, const SecurityComman
     ImGui::EndTable();
 }
 
-void incidents_tab(const SecuritySnapshot& s, float height, bool inline_inspector) {
+void incidents_tab(const SecuritySnapshot& s, float height, bool inline_inspector, uint64_t select_incident) {
     ImGui::TextDisabled("Incident store: coalesced, bounded, versioned records with evidence and coverage limits. "
                         "An incident closes only after quiet ANALYSED air on its channel, never because of a scan gap.");
     ImGui::Text("Open %zu | total %zu | evicted %llu", s.incidents_open, s.incidents_total,
@@ -404,6 +404,7 @@ void incidents_tab(const SecuritySnapshot& s, float height, bool inline_inspecto
     }
     static std::map<ImGuiID,uint64_t> selections;
     auto& selected=selections[ImGui::GetID("incident selection")];
+    if (select_incident) selected = select_incident;
     static ImGuiTextFilter incident_filter;
     ImGui::TextDisabled("Right-click table headers for additional columns. Select an incident for all evidence.");
     incident_filter.Draw("Search retained incidents",280);
@@ -589,7 +590,7 @@ std::string wifi_security_header_label(const SecuritySnapshot& s) {
 
 void draw_wifi_security_panel(const SecuritySnapshot& s, const QueueStats& q, const std::string& run_id,
                               const std::string& recording, float height, const char* select_tab,
-                              const SecurityCommandFn& command, bool inline_inspector) {
+                              const SecurityCommandFn& command, bool inline_inspector, uint64_t select_incident) {
     ImGui::TextWrapped("Open suspected incidents: %zu | Accepted frames: %llu | Sampled duty: %.1f%% (current run)",s.incidents_open,(unsigned long long)s.frames_accepted,100*s.timeline.duty());
     if(s.timeline.sampled_s+s.timeline.dead_s<=0)ImGui::TextDisabled("Duty has no observed time denominator yet; the displayed counter is not a coverage verdict.");
     ImGui::TextWrapped("No incident does not establish a safe network: gaps, eligibility and baseline maturity limit detection.");
@@ -665,7 +666,7 @@ void draw_wifi_security_panel(const SecuritySnapshot& s, const QueueStats& q, co
         auto tab_flags = [&](const char* name) {
             return select_tab && std::string(select_tab) == name ? ImGuiTabItemFlags_SetSelected : 0;
         };
-        if (ImGui::BeginTabItem("Incidents", nullptr, tab_flags("Incidents"))) { incidents_tab(s, h, inline_inspector); ImGui::EndTabItem(); }
+        if (ImGui::BeginTabItem("Incidents", nullptr, tab_flags("Incidents"))) { incidents_tab(s, h, inline_inspector, select_incident); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("Coverage", nullptr, tab_flags("Coverage"))) {
             coverage_tab(s, h - ImGui::GetTextLineHeightWithSpacing());
             ImGui::EndTabItem();

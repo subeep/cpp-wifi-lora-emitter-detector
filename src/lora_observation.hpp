@@ -79,6 +79,10 @@ struct LoraPacketRow {
     // LORA_EVM_CEILING_PCT/LORA_SYNC_CORR_FLOOR gate uses them for.
     std::optional<double> fp_evm_pct;
     std::optional<double> fp_sync_corr;
+    int64_t host_time_ns = 0;
+    bool capture_time_only = false;
+    uint64_t capture_seq = 0;
+    size_t capture_row = 0;
 };
 
 // One LoRaWAN end device named by frames whose LoRa CRC was valid (DevAddr

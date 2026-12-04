@@ -1234,7 +1234,7 @@ void draw_band_bar(State& state, Scanner& scanner, const std::vector<const Detec
     const float pad = 3 * scale;
     const int max_label_lines = 3;
     const float label_h = line_h + 2 * pad + 2 * scale;
-    const float bar_h = 20 * scale;
+    const float bar_h = gui::band_track_height();
 
     ImGui::TextDisabled("Bands: where the receiver looks and where each drone was heard%s",
                         coordinated_mode ? "" : " (detection not running)");
