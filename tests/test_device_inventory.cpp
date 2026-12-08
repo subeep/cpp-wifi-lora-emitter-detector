@@ -29,12 +29,15 @@ int main() {
     check(w[1].technology == Technology::Wifi5 && w[1].identifier_kind.find("randomised") != std::string::npos &&
           w[1].channel == "ch 36", "Wi-Fi: 5 GHz client, locally administered MAC");
     check(w[2].technology == Technology::Wifi5 && w[2].channel == "ch 44", "Wi-Fi: band from the advertised channel");
+    check(w[2].last_reception && w[2].last_reception->center_hz == 2412e6,
+          "Wi-Fi: activity uses the actual receive center rather than the advertised channel");
 
     // Bluetooth: one row per probable device (linked rotating addresses); Zigbee as reported.
     shortrange::Snapshot s;
     shortrange::BleDevice b;
     b.key = b.address = "C0:FF:EE:12:34:56"; b.address_kind = "random static"; b.name = "RFMON-RID-TEST";
     b.roles = {"Advertiser"}; b.channel_counts = {{37, 4}, {38, 2}}; b.packets = 6; b.last_power_db = -40;
+    b.last_channel = 38; b.last_host_ns = (now - 3) * 1000000000;
     b.first_seen = steady - std::chrono::seconds(30); b.last_seen = steady - std::chrono::seconds(2);
     b.group = 7; b.group_addresses = {"4A:00:00:00:00:01", "C0:FF:EE:12:34:56"};
     s.ble_grouped = {b};
@@ -42,17 +45,22 @@ int main() {
     shortrange::ZigbeeDevice z;
     z.key = z.address = "PAN 0x1A62 / 0x0000"; z.pan = 0x1A62; z.short_addr = 0; z.roles = {"Coordinator"};
     z.channel_counts = {{15, 3}}; z.frames = 3; z.secured_seen = true; z.network = "Zigbee";
+    z.last_channel = 15; z.last_host_ns = (now - 90) * 1000000000;
     s.zigbee = {z};
     const auto bt = devices::from_bluetooth(s, steady, now);
     const auto zb = devices::from_zigbee(s, steady, now);
     check(bt.size() == 1 && bt[0].name == "RFMON-RID-TEST" && bt[0].channel == "BLE 37, 38" && bt[0].observations == 6 &&
           bt[0].power_db && *bt[0].power_db == -40, "Bluetooth: grouped device fields");
     check(bt[0].last_seen == now - 2 && bt[0].first_seen == now - 30, "Bluetooth: steady clock converted to Unix time");
+    check(bt[0].last_reception && bt[0].last_reception->center_hz == 2426e6 && bt[0].last_reception->unix_s == now - 3,
+          "Bluetooth: activity follows the last channel and capture time");
     bool linked = false;
     for (const auto& [k, v] : bt[0].details) linked |= v.find("4A:00:00:00:00:01") != std::string::npos;
     check(linked, "Bluetooth: linked addresses listed in the details");
     check(zb.size() == 1 && zb[0].identifier_kind == "PAN + short address" && zb[0].channel == "ch 15" && zb[0].name.empty(),
           "Zigbee: device fields; the protocol label is not a name");
+    check(zb[0].last_reception && zb[0].last_reception->center_hz == 2425e6 && zb[0].last_reception->unix_s == now - 90,
+          "Zigbee: activity follows the last channel and capture time");
     check(devices::to_unix({}, steady, now) == 0, "Never-seen time stays 0");
 
     // LoRaWAN: identifiers come from the structural parse of CRC-valid frames.
@@ -64,10 +72,15 @@ int main() {
     const auto j = inspect_lorawan(join);
     check(j && j->device_kind == "DevEUI" && j->device_id == "1716151413121110", "LoRaWAN: DevEUI from a join request");
     LoraDeviceRow lr;
-    lr.kind = "DevAddr"; lr.id = "26011BDA"; lr.frames = 2; lr.uplinks = 2; lr.last_freq_hz = 868.1e6; lr.last_sf = 7;
-    lr.first_seen_ts = now - 50; lr.last_seen_ts = now - 40;
+    lr.kind = "DevAddr"; lr.id = "26011BDA"; lr.frames = 2; lr.uplinks = 1; lr.downlinks = 1; lr.last_freq_hz = 868.1e6; lr.last_sf = 7;
+    lr.first_seen_ts = now - 50; lr.last_seen_ts = now - 30;
+    lr.last_uplink_freq_hz = 867.9e6; lr.last_uplink_host_ns = (now - 40) * 1000000000;
     const auto lo = devices::from_lora({lr});
     check(lo.size() == 1 && lo[0].identifier == "26011BDA" && lo[0].channel == "868.100 MHz SF7", "LoRaWAN: device fields");
+    check(lo[0].last_reception && lo[0].last_reception->center_hz == 867.9e6 && lo[0].last_reception->unix_s == now - 40,
+          "LoRaWAN: a newer downlink does not move or refresh the transmitter marker");
+    lr.uplinks = 0; lr.last_uplink_host_ns = 0; lr.last_uplink_freq_hz = 0;
+    check(!devices::from_lora({lr})[0].last_reception, "LoRaWAN: a downlink-only entry has no activity marker");
 
     // Filters.
     std::vector<devices::Device> all = w;

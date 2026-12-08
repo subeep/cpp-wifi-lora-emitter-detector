@@ -50,6 +50,7 @@ struct BleDevice {
     std::set<std::string> roles;                 // Advertiser, Scanner, Initiator
     std::map<std::string, uint64_t> pdu_counts;  // PDU type name -> packets
     std::map<int, uint64_t> channel_counts;
+    int last_channel = 0;
     uint64_t packets = 0;
     double last_power_db = -200, max_power_db = -200, last_cfo_hz = 0;
     Clock::time_point first_seen{}, last_seen{};
@@ -84,6 +85,7 @@ struct ZigbeeDevice {
     std::optional<int> stack_profile;
     std::map<std::string, uint64_t> frame_counts;
     std::map<int, uint64_t> channel_counts;
+    int last_channel = 0;
     uint64_t frames = 0;
     double last_power_db = -200, max_power_db = -200, last_cfo_hz = 0;
     Clock::time_point first_seen{}, last_seen{};

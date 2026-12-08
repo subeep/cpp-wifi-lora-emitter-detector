@@ -17,6 +17,7 @@ struct PanelState {
     int recency = 0;        // index into the "Seen" choices
     std::string selected;   // Device::key
     float height = 0;       // table height; 0 = default
+    bool focus_details = false;
 };
 
 using DeviceActions = std::function<void(const Device&)>;

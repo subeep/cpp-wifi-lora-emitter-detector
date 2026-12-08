@@ -360,6 +360,7 @@ void Monitor::ingest_ble(const ble::Packet& p, const std::string& source, int64_
     ++d.packets;
     ++d.pdu_counts[a.type_name];
     ++d.channel_counts[p.channel];
+    d.last_channel = p.channel;
     d.last_power_db = p.power_db;
     d.max_power_db = std::max(d.max_power_db, p.power_db);
     d.last_cfo_hz = p.cfo_hz;
@@ -520,6 +521,7 @@ void Monitor::ingest_zigbee(const ieee802154::Frame& f, const std::string& sourc
     ++d->frames;
     ++d->frame_counts[m.summary];
     ++d->channel_counts[f.channel];
+    d->last_channel = f.channel;
     d->last_power_db = f.power_db;
     d->max_power_db = std::max(d->max_power_db, f.power_db);
     d->last_cfo_hz = f.cfo_hz;

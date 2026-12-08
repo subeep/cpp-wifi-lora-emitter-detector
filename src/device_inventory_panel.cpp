@@ -93,12 +93,18 @@ void draw_filters(PanelState& st, const std::vector<Device>& devices, bool icons
     st.filter.seen_within_s = kRecency[st.recency].seconds;
 }
 
-void draw_inspector(const PanelState& st, const std::vector<Device>& devices, int64_t now,
+void draw_inspector(PanelState& st, const std::vector<Device>& devices, int64_t now,
                     const DeviceActions& actions) {
     const auto it = std::find_if(devices.begin(), devices.end(), [&](const Device& d) { return d.key == st.selected; });
     if (it == devices.end()) return;
     const Device& d = *it;
     ImGui::SeparatorText("Selected device");
+    if (st.focus_details) {
+        if (!ImGui::IsItemVisible() || ImGui::GetItemRectMax().y + 6 * ImGui::GetTextLineHeightWithSpacing() >
+                                      ImGui::GetWindowPos().y + ImGui::GetWindowHeight())
+            ImGui::SetScrollHereY(.12f);
+        st.focus_details = false;
+    }
     if (actions) {
         gui::rf::protocol_text(gui::rf::protocol_for(d.technology), technology_name(d.technology));
         ImGui::TextWrapped("%s%s%s", d.identifier.c_str(), d.name.empty() ? "" : "  ", d.name.c_str());
@@ -116,10 +122,16 @@ void draw_inspector(const PanelState& st, const std::vector<Device>& devices, in
         row("Role", d.role);
         row("Vendor", d.vendor);
         row("Channel", d.channel);
+        if (actions && d.last_reception) {
+            char center[32];
+            std::snprintf(center, sizeof center, "%.6f MHz", d.last_reception->center_hz / 1e6);
+            row("Last receive center", center);
+        }
         row("Seen", std::to_string(d.observations) + " " + d.observations_unit);
         if (d.power_db) { char b[32]; std::snprintf(b, sizeof b, "%.1f dB (relative)", *d.power_db); row("Last power", b); }
         row("First seen", clock_time(d.first_seen));
-        row("Last seen", clock_time(d.last_seen) + " (" + ago(d.last_seen, now) + ")");
+        const auto last_seen = actions && d.last_reception ? d.last_reception->unix_s : d.last_seen;
+        row("Last seen", clock_time(last_seen) + " (" + ago(last_seen, now) + ")");
         for (const auto& [k, v] : d.details) row(k, v);
         ImGui::EndTable();
     }

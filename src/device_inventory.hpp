@@ -29,6 +29,11 @@ constexpr size_t kTechnologies = size_t(Technology::Count);
 const char* technology_name(Technology t);
 
 struct Device {
+    struct Reception {
+        double center_hz;
+        int64_t unix_s;
+    };
+
     Technology technology = Technology::Wifi24;
     std::string key;              // unique across the inventory (technology + identifier)
     std::string identifier;       // MAC / BLE address / IEEE or PAN + short address / DevAddr / DevEUI
@@ -40,6 +45,7 @@ struct Device {
     std::string observations_unit;  // "frames", "packets", "observations"
     std::optional<double> power_db; // latest relative power, where the source reports it
     int64_t first_seen = 0, last_seen = 0;  // Unix seconds; 0 = not reported
+    std::optional<Reception> last_reception;  // frequency and time from the same observation
     std::vector<std::pair<std::string, std::string>> details;  // inspector rows; also searched
 };
 

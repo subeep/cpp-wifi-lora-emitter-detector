@@ -93,6 +93,8 @@ struct LoraDeviceRow {
     uint64_t frames = 0, uplinks = 0, downlinks = 0;  // one per reception
     int64_t first_seen_ts = 0, last_seen_ts = 0;      // Unix seconds
     double last_freq_hz = 0, last_bw_hz = 0;
+    int64_t last_uplink_host_ns = 0;
+    double last_uplink_freq_hz = 0;
     int last_sf = 0;
     std::string last_type;
     std::optional<uint16_t> last_fcnt16;  // data frames only, lower 16 bits

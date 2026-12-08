@@ -1241,7 +1241,12 @@ void Scanner::commit_lora_analysis(const std::vector<std::complex<float>>& iq_ra
         // reception count once.
         std::set<std::string> counted;
         const int64_t now_ts=now_epoch_seconds();
-        for(const auto& row:display_rows){
+        for(auto& row:display_rows){
+            row.capture_time_only = overflow || !row.capture_offset_s;
+            if (provenance.host_start_unix_s > 0) {
+                const double offset = row.capture_time_only ? 0.0 : *row.capture_offset_s;
+                row.host_time_ns = int64_t((provenance.host_start_unix_s + offset) * 1e9);
+            }
             if(row.crc!=LoraPacketRow::Crc::Valid||!row.lorawan_device_id||row.iq_image_of_mhz)continue;
             const std::string key=*row.lorawan_device_kind+" "+*row.lorawan_device_id;
             if(!row.reception_id.empty()&&!counted.insert(key+"|"+row.reception_id).second)continue;
@@ -1250,6 +1255,13 @@ void Scanner::commit_lora_analysis(const std::vector<std::complex<float>>& iq_ra
             ++d.frames;++(row.lorawan_uplink?d.uplinks:d.downlinks);d.last_seen_ts=now_ts;
             d.last_freq_hz=row.freq_mhz*1e6;d.last_bw_hz=row.bandwidth_khz*1e3;d.last_sf=row.sf;d.last_type=row.lorawan_candidate.value_or("");
             if(auto wan=inspect_lorawan(lora_payload_bytes(row.payload_hex));wan&&wan->fcnt16)d.last_fcnt16=*wan->fcnt16;
+            if (row.lorawan_uplink) {
+                const int64_t received_ns = row.host_time_ns > 0 ? row.host_time_ns : now_ts * 1'000'000'000;
+                if (received_ns >= d.last_uplink_host_ns) {
+                    d.last_uplink_host_ns = received_ns;
+                    d.last_uplink_freq_hz = d.last_freq_hz;
+                }
+            }
             if(row.rf_cluster_id&&std::find(d.rf_clusters.begin(),d.rf_clusters.end(),*row.rf_cluster_id)==d.rf_clusters.end()){
                 d.rf_clusters.push_back(*row.rf_cluster_id);
                 if(d.rf_clusters.size()>8)d.rf_clusters.erase(d.rf_clusters.begin());
@@ -1275,11 +1287,6 @@ void Scanner::commit_lora_analysis(const std::vector<std::complex<float>>& iq_ra
             auto& row = display_rows[i];
             row.capture_seq = provenance.capture_seq;
             row.capture_row = i;
-            row.capture_time_only = overflow || !row.capture_offset_s;
-            if (provenance.host_start_unix_s > 0) {
-                const double offset = row.capture_time_only ? 0.0 : *row.capture_offset_s;
-                row.host_time_ns = int64_t((provenance.host_start_unix_s + offset) * 1e9);
-            }
             lora_packet_log_.push_back(std::move(row));
         }
         trim_lora_packet_log(lora_packet_log_,LORA_DECODED_LOG_MAX,LORA_PACKET_LOG_MAX);

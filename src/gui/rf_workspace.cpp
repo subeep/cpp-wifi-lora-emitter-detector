@@ -8,13 +8,13 @@
 #include <cmath>
 #include <cstdio>
 #include <ctime>
-#include <set>
 #include <string_view>
 
 namespace rfmon::gui::rf {
 namespace {
 
 constexpr std::array protocols = {Protocol::Wifi, Protocol::Ble, Protocol::Zigbee, Protocol::Lora};
+constexpr int64_t device_activity_seconds = 60;
 
 const char* name(Protocol protocol) {
     switch (protocol) {
@@ -113,8 +113,9 @@ bool has_incident(const Inputs& input, const devices::Device& device) {
     return false;
 }
 
-void select_device(State& state, const devices::Device& device) {
+void select_device(State& state, const devices::Device& device, bool focus_details = false) {
     state.devices.selected = device.key;
+    state.devices.focus_details = focus_details;
     state.devices.filter = {};
     state.devices.search[0] = 0;
     state.devices.recency = 0;
@@ -158,16 +159,83 @@ void select_observation(State& state, const Observation& entry) {
     state.view = View::Activity;
 }
 
-void draw_band(State& state, const Inputs& input, const Actions& actions, const Band& band,
-               const std::vector<Observation>& rows) {
+std::string device_label(const devices::Device& device) {
+    std::string label = device.name.empty() ? device.identifier : device.name;
+    // Receiver-provided names are shown on one line and may contain ImGui label delimiters.
+    for (auto& ch : label)
+        if (ch == '\n' || ch == '\r' || ch == '\t') ch = ' ';
+    for (auto pos = label.find("##"); pos != std::string::npos; pos = label.find("##", pos + 2))
+        label.insert(pos + 1, 1, ' ');
+    return label;
+}
+
+void open_band_device(State& state, const Actions& actions, const devices::Device& device) {
+    select_device(state, device, true);
+    if (actions.open_page) actions.open_page(Page::RfMonitor);
+}
+
+void band_device_list(State& state, const Inputs& input, const Actions& actions,
+                      const std::vector<const devices::Device*>& recent) {
+    if (!recent.empty()) {
+        ImGui::SameLine();
+        const auto label = std::to_string(recent.size()) + (recent.size() == 1 ? " device" : " devices") + "###band devices";
+        if (ImGui::SmallButton(label.c_str())) ImGui::OpenPopup("Recent devices");
+    }
+    if (!ImGui::BeginPopup("Recent devices")) return;
+    if (recent.empty()) {
+        ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+        return;
+    }
+    const float scale = ImGui::GetStyle().FontScaleMain;
+    const float width = std::min(450 * scale, ImGui::GetMainViewport()->WorkSize.x * .85f);
+    const float height = std::min(260 * scale, recent.size() * ImGui::GetTextLineHeightWithSpacing() + 4 * scale);
+    if (ImGui::BeginChild("Device list", {width, height})) {
+        ImGuiListClipper clip;
+        clip.Begin(int(recent.size()));
+        while (clip.Step())
+            for (int i = clip.DisplayStart; i < clip.DisplayEnd; ++i) {
+                const auto& device = *recent[size_t(i)];
+                const auto& reception = *device.last_reception;
+                auto text = device_label(device);
+                if (!device.name.empty()) text += " (" + device.identifier + ")";
+                text += "  " + frequency(reception.center_hz / 1e6) + " MHz  "
+                      + std::to_string(input.unix_now - reception.unix_s) + "s ago";
+                ImGui::PushID(device.key.c_str());
+                if (protocol_selectable(protocol_for(device.technology), text.c_str(), state.devices.selected == device.key,
+                                        ImGuiSelectableFlags_NoAutoClosePopups)) {
+                    open_band_device(state, actions, device);
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::PopID();
+            }
+    }
+    ImGui::EndChild();
+    ImGui::EndPopup();
+}
+
+void draw_band(State& state, const Inputs& input, const Actions& actions, const Band& band) {
+    std::vector<const devices::Device*> recent;
+    for (const auto& device : input.devices) {
+        const auto& rx = device.last_reception;
+        if (rx && rx->unix_s > 0 && rx->unix_s <= input.unix_now &&
+            input.unix_now - rx->unix_s <= device_activity_seconds && in_band(band, rx->center_hz / 1e6))
+            recent.push_back(&device);
+    }
+    std::sort(recent.begin(), recent.end(), [](const auto* a, const auto* b) {
+        const auto fa = a->last_reception->center_hz, fb = b->last_reception->center_hz;
+        return fa != fb ? fa < fb : a->key < b->key;
+    });
     const bool enabled = in_scan_plan(band, input);
+    const char* status = enabled ? "In scan plan" : "Outside scan plan";
     ImGui::TextUnformatted(band.label);
-    ImGui::SameLine();
-    ImGui::TextDisabled("%s", enabled ? "In scan plan" : "Retained only");
+    band_device_list(state, input, actions, recent);
+    if (fits_same_line(ImGui::CalcTextSize(status).x)) ImGui::SameLine();
+    ImGui::TextDisabled("%s", status);
 
     const float scale = ImGui::GetStyle().FontScaleMain;
     const ImVec2 origin = ImGui::GetCursorScreenPos();
-    const float width = ImGui::GetContentRegionAvail().x;
+    const float width = std::max(1.f, ImGui::GetContentRegionAvail().x);
     const float line_height = ImGui::GetFrameHeight() + 2 * scale;
     const float track_top = origin.y + 3 * line_height + 4 * scale;
     const float track_bottom = track_top + band_track_height();
@@ -181,22 +249,31 @@ void draw_band(State& state, const Inputs& input, const Actions& actions, const 
     draw->AddText({origin.x + width - ImGui::CalcTextSize(high.c_str()).x, labels_y},
                   ImGui::GetColorU32(ImGuiCol_TextDisabled), high.c_str());
 
-    // A busy channel can produce hundreds of rows. Show a recent representative
-    // at each published protocol/frequency and keep all rows in Activity.
-    std::set<std::pair<Protocol, double>> frequencies;
+    // Reserve a few lanes for labels. The band list exposes every device even
+    // when their labels overlap at the same or neighbouring frequencies.
     std::array<std::vector<std::pair<float, float>>, 3> occupied;
-    bool plotted = false;
-    for (const auto& row : rows) {
-        if (!row.mark || !in_band(band, row.mhz) || !frequencies.emplace(row.protocol, row.mhz).second)
-            continue;
-        const float x = origin.x + float((row.mhz - band.low) / (band.high - band.low)) * width;
-        const float opacity = enabled ? 1.f : .66f;
-        auto ink = protocol_colour(row.protocol);
-        ink.w = opacity;
-        draw->AddLine({x, track_top - 2 * scale}, {x, track_bottom + 2 * scale}, ImGui::GetColorU32(ink), 2 * scale);
-        plotted = true;
-        const auto mhz = frequency(row.mhz);
-        const float button_width = protocol_button_width(mhz.c_str());
+    struct Marker {
+        const devices::Device* device;
+        std::string label;
+        ImVec2 position;
+    };
+    std::vector<Marker> markers;
+    for (const auto* device : recent) {
+        const auto& reception = *device->last_reception;
+        const double mhz = reception.center_hz / 1e6;
+        const float x = origin.x + float((mhz - band.low) / (band.high - band.low)) * width;
+        const auto ink = ImGui::GetColorU32(protocol_colour(protocol_for(device->technology)));
+        auto label = device_label(*device);
+        const float label_width = std::min(width, 180 * scale);
+        if (protocol_button_width(label.c_str()) > label_width) {
+            const float max_text = label_width - protocol_button_width("...");
+            if (max_text <= 0) continue;
+            const char* end = nullptr;
+            ImGui::GetFont()->CalcTextSizeA(ImGui::GetFontSize(), max_text, 0, label.data(), label.data() + label.size(), &end);
+            label.resize(size_t(end - label.data()));
+            label += "...";
+        }
+        const float button_width = protocol_button_width(label.c_str());
         if (button_width > width) continue;
         const float left = std::clamp(x - button_width / 2, origin.x, origin.x + width - button_width);
         for (size_t lane = 0; lane < occupied.size(); ++lane) {
@@ -207,44 +284,44 @@ void draw_band(State& state, const Inputs& input, const Actions& actions, const 
             occupied[lane].emplace_back(left, left + button_width);
             const float y = track_top - (lane + 1) * line_height;
             const ImVec2 end{std::clamp(x, left, left + button_width), y + ImGui::GetFrameHeight()};
-            draw->AddLine({x, track_top}, end, ImGui::GetColorU32(ink));
-            ImGui::SetCursorScreenPos({left, y});
-            ImGui::PushID(int(row.protocol));
-            ImGui::PushID(mhz.c_str());
-            if (protocol_button(row.protocol, mhz.c_str(), state.selected && state.selected->key == row.key, opacity)) {
-                state.activity_source.reset();
-                state.activity_search[0] = 0;
-                state.activity_subject.clear();
-                select_observation(state, row);
-                if (actions.open_page) actions.open_page(Page::RfMonitor);
-            }
-            if (ImGui::IsItemHovered() || ImGui::IsItemFocused()) {
-                ImGui::SetTooltip("%s | %s MHz\n%s\n%s%s", name(row.protocol), frequency(row.mhz).c_str(),
-                                  row.summary.c_str(), time_text(row.host_ns, row.time).c_str(),
-                                  row.capture_time_only ? " (capture start)" : "");
-            }
-            ImGui::PopID();
-            ImGui::PopID();
+            draw->AddLine({x, track_top}, end, ink);
+            draw->AddLine({x, track_top - 2 * scale}, {x, track_bottom + 2 * scale}, ink, 2 * scale);
+            markers.push_back({device, std::move(label), {left, y}});
             break;
         }
     }
-    if (!plotted) draw->AddText({origin.x, track_top - line_height}, ImGui::GetColorU32(ImGuiCol_TextDisabled),
-                                 "No marked observations");
+    for (const auto& marker : markers) {
+        const auto& device = *marker.device;
+        const auto& rx = *device.last_reception;
+        const auto protocol = protocol_for(device.technology);
+        ImGui::SetCursorScreenPos(marker.position);
+        ImGui::PushID(device.key.c_str());
+        if (protocol_button(protocol, marker.label.c_str(), state.devices.selected == device.key))
+            open_band_device(state, actions, device);
+        if (ImGui::IsItemHovered() || ImGui::IsItemFocused()) {
+            ImGui::SetTooltip("%s | %s MHz\n%s%s%s\nLast heard %llds ago", name(protocol), frequency(rx.center_hz / 1e6).c_str(),
+                              device.name.c_str(), device.name.empty() ? "" : "\n", device.identifier.c_str(),
+                              static_cast<long long>(input.unix_now - rx.unix_s));
+        }
+        ImGui::PopID();
+    }
+    if (recent.empty()) draw->AddText({origin.x, track_top - line_height}, ImGui::GetColorU32(ImGuiCol_TextDisabled),
+                                     "No recent devices");
     ImGui::SetCursorScreenPos(origin);
     ImGui::Dummy({width, labels_y - origin.y + ImGui::GetTextLineHeight()});
 }
 
 void draw_bands(State& state, const Inputs& input, const Actions& actions) {
     ImGui::SeparatorText("Band activity");
-    ImGui::TextWrapped("Observation centers in MHz. Labels open retained activity. Crowded or out-of-range rows are available in Activity.");
-    const auto& rows = state.follow ? input.observations : state.paused;
+    ImGui::TextWrapped("Devices heard in the last %lld seconds. Select a marker or band count for details.",
+                       static_cast<long long>(device_activity_seconds));
     const float width = ImGui::GetContentRegionAvail().x / ImGui::GetStyle().FontScaleMain;
     const int columns = width > 840 ? 4 : width > 390 ? 2 : 1;
     if (ImGui::BeginTable("RF activity bands", columns, ImGuiTableFlags_SizingStretchSame)) {
         for (const auto& band : bands) {
             ImGui::TableNextColumn();
             ImGui::PushID(band.label);
-            draw_band(state, input, actions, band, rows);
+            draw_band(state, input, actions, band);
             ImGui::PopID();
         }
         ImGui::EndTable();
@@ -260,7 +337,7 @@ void activity(State& state, const Inputs& input, const Actions& actions) {
         if (state.follow) state.paused.clear();
         else state.paused = input.observations;
     }
-    if (!state.follow) ImGui::TextDisabled("Display paused. Acquisition continues.");
+    if (!state.follow) ImGui::TextDisabled("Packet history paused.");
     if (!state.activity_subject.empty()) {
         ImGui::Text("Identifier: %s", state.activity_subject.c_str());
         if (fits_same_line("Clear device filter")) ImGui::SameLine();
@@ -515,7 +592,6 @@ std::vector<Observation> observations(const std::vector<WifiPacketRow>& wifi,
         entry.host_ns = row.host_time_ns;
         entry.capture_time_only = row.capture_time_only;
         entry.time = row.time;
-        entry.mark = !row.iq_image_of_mhz;
     }
     auto append = [&](const auto& packets, Protocol protocol) {
         for (const auto& row : packets) {

@@ -30,6 +30,7 @@ int main(int argc,char** argv) {
     State state;Context ctx;ctx.radio="USRP X310";ctx.band="Wi-Fi 2.4 GHz";ctx.run="synthetic-display";
     rf::State rf_state;
     const int64_t now=1793800000;
+    int64_t ui_now=now;
     rfmon::WifiPacketRow beacon;
     beacon.freq_mhz=2437; beacon.enrolment_source="fixture-beacon"; beacon.host_time_ns=(now-1)*1000000000;
     beacon.frame_type="Mgmt/Beacon"; beacon.master_key="02:00:00:00:00:01";
@@ -44,9 +45,12 @@ int main(int argc,char** argv) {
     short_range.recent_zigbee.front().channel=15;
     short_range.recent_zigbee.front().host_ns=(now-2)*1000000000;
     short_range.recent_zigbee.front().summary="Data frame";
-    const auto observations=rf::observations({beacon},{uplink},short_range);
-    require(observations.size()==4 && observations[0].mhz==2437 && observations[1].mhz==2425 &&
-            observations[2].mhz==2426 && observations[3].mhz==865.402,
+    rfmon::WifiPacketRow burst;
+    burst.freq_mhz=2443; burst.enrolment_source="fixture-burst"; burst.host_time_ns=(now-5)*1000000000;
+    burst.modulation="OFDM";
+    const auto observations=rf::observations({beacon,burst},{uplink},short_range);
+    require(observations.size()==5 && observations[0].mhz==2437 && observations[1].mhz==2425 &&
+            observations[2].mhz==2426 && observations[3].mhz==865.402 && observations[4].mhz==2443,
             "Observation center positions or ordering changed");
     rfmon::wifi_security::SecuritySnapshot wifi_security;
     rfmon::lora_rules::Snapshot lora_incidents;
@@ -64,6 +68,7 @@ int main(int argc,char** argv) {
         slot.enabled=true;
     }
     int commands=0;bool preview=false,stft_mode=false;ImVec2 command_center,rf_tabs;std::string text;
+    ImGuiID band_table_id=0;
     rfmon::ml::Result stft_result;auto stft=std::make_shared<rfmon::ml::StftPreview>();
     stft->db_min=-100;stft->db_max=20;stft->pixels.resize(256*625);
     for(int f=0;f<256;++f)for(int t=0;t<625;++t)
@@ -75,16 +80,17 @@ int main(int argc,char** argv) {
     rfmon::devices::PanelState devices_panel;
     {
         using rfmon::devices::Technology;
-        auto add=[&](Technology t,const char* id,const char* kind,const char* name,const char* role,const char* vendor,const char* ch,uint64_t n,int64_t age){
+        auto add=[&](Technology t,const char* id,const char* kind,const char* name,const char* role,const char* vendor,const char* ch,uint64_t n,int64_t age,double hz){
             rfmon::devices::Device d;d.technology=t;d.identifier=id;d.key=std::string(rfmon::devices::technology_name(t))+" "+id;d.identifier_kind=kind;
             d.name=name;d.role=role;d.vendor=vendor;d.channel=ch;d.observations=n;d.observations_unit="frames";d.first_seen=now-age-600;d.last_seen=now-age;
+            d.last_reception=rfmon::devices::Device::Reception{hz,d.last_seen};
             d.details.push_back({"Note","SYNTHETIC fixture row"});devices.push_back(d);};
-        add(Technology::Wifi24,"02:00:00:00:00:01","MAC (global)","SYNTHETIC-AP","AP / network interface","Example Vendor","ch 6",420,3);
-        add(Technology::Wifi24,"02:00:00:00:00:02","MAC (locally administered / randomised)","","Station transmitter (observed)","","ch 6",37,40);
-        add(Technology::Wifi5,"02:00:00:00:00:03","MAC (global)","SYNTHETIC-5G","AP / network interface","Example Vendor","ch 36",900,1);
-        add(Technology::Bluetooth,"C0:FF:EE:00:00:01","random static","SYNTHETIC-TAG","Advertiser","","BLE 37, 38, 39",1200,0);
-        add(Technology::Zigbee,"PAN 0x1A62 / 0x0000","PAN + short address","","Coordinator","","ch 15",55,90);
-        add(Technology::Lora,"26011BDA","DevAddr","","End device (uplink seen)","","865.063 MHz SF7",9,4000);
+        add(Technology::Wifi24,"02:00:00:00:00:01","MAC (global)","SYNTHETIC-AP","AP / network interface","Example Vendor","ch 6",420,3,2437e6);
+        add(Technology::Wifi24,"02:00:00:00:00:02","MAC (locally administered / randomised)","","Station transmitter (observed)","","ch 6",37,60,2437e6);
+        add(Technology::Wifi5,"02:00:00:00:00:03","MAC (global)","SYNTHETIC-5G","AP / network interface","Example Vendor","ch 36",900,1,5180e6);
+        add(Technology::Bluetooth,"C0:FF:EE:00:00:01","random static","SYNTHETIC-TAG","Advertiser","","BLE 37, 38, 39",1200,0,2426e6);
+        add(Technology::Zigbee,"PAN 0x1A62 / 0x0000","PAN + short address","","Coordinator","","ch 15",55,90,2425e6);
+        add(Technology::Lora,"26011BDA","DevAddr","","End device (uplink seen)","","865.402 MHz SF7",9,4,865.402e6);
         devices_panel.selected=devices[0].key;
     }
     auto frame=[&](bool log=false){
@@ -99,10 +105,11 @@ int main(int argc,char** argv) {
             if(page==Page::Settings)draw_capabilities(true,true);
             if(page==Page::RfMonitor || page==Page::RfCoverage) {
                 const rf::Inputs inputs{devices,observations,wifi_security,lora_incidents,lora_coverage,
-                    short_range,coordinated,receiver,scan_mode,10,now};
+                    short_range,coordinated,receiver,scan_mode,10,ui_now};
                 if (page==Page::RfCoverage) rf::draw_coverage(rf_state,inputs,rf_actions);
                 else {
                     rf_tabs=ImGui::GetCursorScreenPos();
+                    band_table_id=ImGui::GetID("RF activity bands");
                     rf::draw(rf_state,inputs,rf_actions);
                 }
             }
@@ -169,14 +176,60 @@ int main(int argc,char** argv) {
     frame(true);
     require(text.find("Advanced tools")!=std::string::npos && text.find("Coverage")==std::string::npos &&
             text.find("Receiver setup")==std::string::npos,"RF Monitor tabs contain a duplicate destination");
-    require(text.find("Band activity")!=std::string::npos && text.find("2425")!=std::string::npos &&
-            text.find("Selected activity")!=std::string::npos,"Markers or activity inspector missing");
-    require(text.find("Z 2425")==std::string::npos && text.find("BLE 2426")==std::string::npos &&
-            text.find("W 2437")==std::string::npos && text.find("L 865.402")==std::string::npos,
-            "Band markers still render protocol abbreviations");
-    require(text.find("In scan plan")!=std::string::npos && text.find("Retained only")==std::string::npos,
+    auto band_text=text.substr(0,text.find("Follow live"));
+    require(band_text.find("Band activity")!=std::string::npos && band_text.find("SYNTHETIC-AP")!=std::string::npos &&
+            band_text.find("SYNTHETIC-TAG")!=std::string::npos && band_text.find("3 devices")!=std::string::npos &&
+            text.find("Selected activity")!=std::string::npos,"Recent device markers or packet inspector missing");
+    require(band_text.find("2425")==std::string::npos && band_text.find("2443")==std::string::npos &&
+            text.find("OFDM burst")!=std::string::npos,"Packet-only activity leaked onto the band");
+    rf_state.follow=false;
+    rf_state.paused=observations;
+    ++ui_now;
+    frame(true);
+    band_text=text.substr(0,text.find("Follow live"));
+    require(band_text.find("2 devices")!=std::string::npos && band_text.find("02:00:00:00:00:02")==std::string::npos,
+            "A device older than 60 seconds stayed marked with Activity paused");
+    require(text.find("In scan plan")!=std::string::npos && text.find("Outside scan plan")==std::string::npos,
             "A coordinated receive visit was mistaken for the selected scan mode");
+    const auto* band_table=ImGui::TableFindByID(band_table_id);
+    require(band_table && band_table->ColumnsCount==4,"Band layout not found");
+    const auto& sub_ghz=band_table->Columns[0];
+    const float marker_x=sub_ghz.WorkMinX+(sub_ghz.WorkMaxX-sub_ghz.WorkMinX)*(865.402f-863.f)/5.f;
+    const float title_y=band_table->RowPosY1+style.CellPadding.y;
+    const float marker_y=title_y+ImGui::GetTextLineHeightWithSpacing()+2*row_height+8+row_height/2;
+    click({marker_x,marker_y});
+    frame(true);
+    require(rf_state.view==rf::View::Devices && rf_state.devices.selected==devices.back().key &&
+            text.find("Selected device")!=std::string::npos && text.find("865.402000 MHz")!=std::string::npos,
+            "Clicking a band marker did not show the device inspector");
     click(command_center);require(commands==1,"Explicit action must issue exactly one command");
+    rf_state.view=rf::View::Activity;
+    ui_now=now;
+    const auto device_count=devices.size();
+    auto cochannel=devices[1];
+    for (const auto* id : {"02:00:00:00:00:04", "02:00:00:00:00:05"}) {
+        cochannel.identifier=id;
+        cochannel.key="Wi-Fi 2.4 GHz " + cochannel.identifier;
+        devices.push_back(cochannel);
+    }
+    frame(true);
+    band_text=text.substr(0,text.find("Follow live"));
+    require(band_text.find("5 devices")!=std::string::npos && band_text.find(cochannel.identifier)==std::string::npos,
+            "Crowded channel did not retain a count for devices whose markers do not fit");
+    band_table=ImGui::TableFindByID(band_table_id);
+    const float count_x=band_table->Columns[1].WorkMinX+ImGui::CalcTextSize("2.4 GHz").x+style.ItemSpacing.x+
+        style.FramePadding.x+ImGui::CalcTextSize("5 devices").x/2;
+    click({count_x,band_table->RowPosY1+style.CellPadding.y+ImGui::GetTextLineHeight()/2});
+    frame(true);
+    require(text.find(cochannel.identifier+"  2437 MHz  60s ago")!=std::string::npos &&
+            !popups.empty() && popups.back().Window && !popups.back().Window->DC.ChildWindows.empty(),
+            "Crowded band list omitted a co-channel device");
+    const auto list_start=popups.back().Window->DC.ChildWindows[0]->DC.CursorStartPos;
+    click({list_start.x+50,list_start.y+4*ImGui::GetTextLineHeightWithSpacing()+ImGui::GetTextLineHeight()/2});
+    require(rf_state.view==rf::View::Devices && rf_state.devices.selected==cochannel.key,
+            "Selecting a co-channel device from the band list did not open its details");
+    devices.resize(device_count);
+    rf_state.devices.selected=devices.back().key;
     ctx.stalled=true;ctx.overflow=true;ctx.error="Synthetic recording failure";frame(true);
     require(text.find("RX stalled")!=std::string::npos&&text.find("Synthetic recording failure")!=std::string::npos,"Material warnings hidden");
     require(commands==1&&ctx.band=="Wi-Fi 2.4 GHz","Passive rendering changed acquisition");

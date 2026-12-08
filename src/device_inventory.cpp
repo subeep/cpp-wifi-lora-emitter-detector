@@ -89,6 +89,7 @@ std::vector<Device> from_wifi(const std::vector<wifi_master::WifiMasterRow>& row
         d.observations_unit = "observations";
         d.first_seen = r.first_seen_ts;
         d.last_seen = r.last_seen_ts;
+        if (r.last_channel_hz > 0) d.last_reception = Device::Reception{r.last_channel_hz, r.last_seen_ts};
         if (r.identity) {
             d.details.push_back({"SSID", ssid.empty() ? "(hidden)" : ssid});
             if (!alias.empty()) d.details.push_back({"Alias", alias});
@@ -124,6 +125,8 @@ std::vector<Device> from_bluetooth(const shortrange::Snapshot& s, std::chrono::s
         if (b.last_power_db > -199) d.power_db = b.last_power_db;
         d.first_seen = to_unix(b.first_seen, now_steady, now_unix);
         d.last_seen = to_unix(b.last_seen, now_steady, now_unix);
+        if (const double hz = shortrange::ble::adv_channel_frequency(b.last_channel); hz > 0)
+            d.last_reception = Device::Reception{hz, b.last_host_ns > 0 ? b.last_host_ns / 1000000000 : d.last_seen};
         if (!b.company.empty()) d.details.push_back({"Company", b.company});
         if (!b.appearance.empty()) d.details.push_back({"Appearance", b.appearance});
         if (!b.services.empty()) d.details.push_back({"Services", join(b.services)});
@@ -154,6 +157,8 @@ std::vector<Device> from_zigbee(const shortrange::Snapshot& s, std::chrono::stea
         if (z.last_power_db > -199) d.power_db = z.last_power_db;
         d.first_seen = to_unix(z.first_seen, now_steady, now_unix);
         d.last_seen = to_unix(z.last_seen, now_steady, now_unix);
+        if (const double hz = shortrange::ieee802154::channel_frequency(z.last_channel); hz > 0)
+            d.last_reception = Device::Reception{hz, z.last_host_ns > 0 ? z.last_host_ns / 1000000000 : d.last_seen};
         if (!z.network.empty()) d.details.push_back({"Network protocol", z.network});
         char b[64];
         if (z.pan) { std::snprintf(b, sizeof b, "0x%04X", *z.pan); d.details.push_back({"PAN ID", b}); }
@@ -185,6 +190,9 @@ std::vector<Device> from_lora(const std::vector<LoraDeviceRow>& rows) {
         d.observations_unit = "frames";
         d.first_seen = r.first_seen_ts;
         d.last_seen = r.last_seen_ts;
+        // A downlink names the device but only an uplink shows it transmitting.
+        if (r.last_uplink_freq_hz > 0)
+            d.last_reception = Device::Reception{r.last_uplink_freq_hz, r.last_uplink_host_ns / 1000000000};
         d.details.push_back({"Uplinks / downlinks", number(r.uplinks) + " / " + number(r.downlinks)});
         d.details.push_back({"Last frame", r.last_type});
         d.details.push_back({"Integrity", "LoRa CRC valid; LoRaWAN MIC not verified (structural identifier)"});

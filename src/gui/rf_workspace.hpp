@@ -24,7 +24,6 @@ struct Observation {
     int channel = 0;
     int64_t host_ns = 0;
     bool capture_time_only = false;
-    bool mark = true;
 };
 
 struct State {
