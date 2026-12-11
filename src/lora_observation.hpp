@@ -22,6 +22,7 @@ struct LoraPacketRow {
     std::optional<std::string> lorawan_candidate, lorawan_detail;
     std::optional<std::string> lorawan_device_kind, lorawan_device_id;  // DevEUI / DevAddr the frame names
     bool lorawan_uplink = false;
+    std::optional<double> power_dbfs;
     double freq_mhz = 0;
     int sf = 0;
     double bandwidth_khz = 0;  // which of LORA_LISTEN_BW_LIST_HZ this was found at -
@@ -95,6 +96,7 @@ struct LoraDeviceRow {
     double last_freq_hz = 0, last_bw_hz = 0;
     int64_t last_uplink_host_ns = 0;
     double last_uplink_freq_hz = 0;
+    std::optional<double> last_uplink_power_dbfs;
     int last_sf = 0;
     std::string last_type;
     std::optional<uint16_t> last_fcnt16;  // data frames only, lower 16 bits

@@ -72,7 +72,7 @@ inline bool usable(const Estimate& e) { return e.sigma_ppm > 0 && e.sigma_ppm <=
 
 // `count` blocks of `block_len` samples laid end to end at `blocks`; starts[i] is block i's first
 // sample within the capture. Needs at least 4 blocks. nullopt when the link's timing is not
-// found or the rate is outside 20-25 MSps.
+// found or the rate is outside the supported 20-25 and 50 MS/s profiles.
 std::optional<Estimate> measure(Link link, const std::complex<float>* blocks, std::size_t block_len,
                                 const std::size_t* starts, std::size_t count, double rate);
 // The same, with each block anywhere in memory (a subset of a capture's blocks, starts in order).

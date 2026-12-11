@@ -137,6 +137,27 @@ const std::vector<int> lte_slot{160, 144, 144, 144, 144, 144, 144};
 
 int main() try {
     using L = link_clock::Link;
+    // Actual wideband schedule: 160 ms observation and 8 ms pre-roll.
+    // Build at the radio clock, including the original sample offsets.
+    for (const auto kind : {L::lightbridge, L::ocusync_15k, L::ocusync_30k}) {
+        constexpr double rate = 50e6;
+        constexpr size_t n = 8400000;
+        Link source = kind == L::lightbridge ? Link{4096, lightbridge_uneven, 457, 44.8e6, 1.2, 2.44e9}
+                    : kind == L::ocusync_15k ? Link{2048, lte_slot, 300, 30.72e6, 1.2, 2.44e9}
+                    : Link{1024, {80,72,72,72,72,72,72}, 300, 30.72e6, 1.2, 5.8e9};
+        std::array<std::size_t, st::max_blocks> starts{};
+        std::size_t count{};
+        const auto iq = blocks_of(source, n, rate, 15, 41, starts, count);
+        st::Probe probe;
+        st::Result r;
+        r.rate = rate; r.center = source.carrier; r.capture_samples = n; r.blocks = count;
+        require(st::measure_blocks(probe, iq.data(), r), "50 MS/s timing processing failed");
+        std::cout << "50 MS/s kind " << int(kind) << " group " << (r.timing_group ? r.timing_group : "none")
+                  << " ppm " << (r.link_clock ? r.link_clock->ppm : -999) << std::endl;
+        require(r.link_clock && r.link_clock->link == kind, "50 MS/s missing or wrong clock");
+        require(std::isfinite(r.link_clock->sigma_ppm) && r.link_clock->sigma_ppm > 0 &&
+                std::abs(r.link_clock->ppm - source.ppm) < 1.0, "50 MS/s clock accuracy");
+    }
     expect("Lightbridge +3.2 ppm, 15 dB", run({4096, lightbridge_even, 457, 44.8e6, 3.2, 2.44e9}, L::lightbridge, 15, 1), 3.2, .3);
     expect("Lightbridge -4.0 ppm, uneven frame, 15 dB", run({4096, lightbridge_uneven, 457, 44.8e6, -4.0, 2.44e9}, L::lightbridge, 15, 2), -4.0, .3);
     expect("Lightbridge -1.7 ppm, uneven frame, 0 dB", run({4096, lightbridge_uneven, 457, 44.8e6, -1.7, 5.8e9}, L::lightbridge, 0, 3), -1.7, .6);

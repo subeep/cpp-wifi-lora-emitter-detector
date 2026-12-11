@@ -612,6 +612,7 @@ void drones_page_tests(Scanner& scanner, drone::Addon& drones, ml::Inference& mo
     page_frame();
     page_frame();
     snapshot("rows");
+    require(has("Wi-Fi RX") && has("MS/s actual"), "Drones page shows actual capture rate");
     require(has("USRP X310") && has("Detecting, coordinated") && has("Cycle") && has("Stop detection"),
             "Drones page: one status strip with receiver, mode, cycle and a single Stop");
     require(has("Drones now") && has("DJI Air 3S") && has("Serial 1581F6Z0TEST") && has("ID 1596F3A2TEST") &&
@@ -709,6 +710,62 @@ void drones_page_tests(Scanner& scanner, drone::Addon& drones, ml::Inference& mo
                         has("Link clock") && has("from 2 captures (Lightbridge symbol timing"),
                     "Drones page: the Mini 2 and the Phantom's five Lightbridge rows show as two drones");
             snapshot("lightbridge");
+            {
+                // The same scene with the Phantom's downlink decoded (real worker packets, plus a
+                // GPS fix and a home point): a Confirmed row whose details carry its telemetry.
+                std::ifstream fx(fs::path(__FILE__).parent_path() / "fixtures/lightbridge/p4_packets.json");
+                lightbridge::Json packets;
+                fx >> packets;
+                lightbridge::State lbs;
+                for (auto p : packets["packets"]) {
+                    if (p["command_set"] == 9 && p["command_id"] == 1)
+                        for (auto& f : p["fields"]) {
+                            if (f["name"] == "Latitude") f["value"] = 61.4981;
+                            if (f["name"] == "Longitude") f["value"] = 23.7610;
+                            if (f["name"] == "Height") f["value"] = 42.5;
+                        }
+                    p["radio"]["channel_hz"] = 2437.5e6;
+                    lbs.packet(p, at(3) + std::chrono::milliseconds(int(p.value("device_time_s", 0.0) * 50)));
+                }
+                const auto aircraft = lbs.snapshot();
+                Detection d;
+                d.id = lightbridge::row_id(aircraft.front()->id);
+                d.band = "2.4 GHz";
+                d.group = "32.8kHz";
+                d.lightbridge = aircraft.front();
+                scene[d.id] = d;
+                page.selected = d.id;
+                bool followed = false;
+                act.follow_lightbridge = [&](double) { followed = true; };
+                act.stop_following_lightbridge = [] {};
+                page_frame();
+                page_frame();
+                require(has("Confirmed") && has("Phantom 4 · Lightbridge") && has("Lightbridge telemetry") &&
+                            has("Follow this aircraft") && has("pkt/s"),
+                        "Drones page: a decoded Lightbridge aircraft is a Confirmed row with a live telemetry section");
+                require(has("Position") && has("61.498100, 23.761000") && has("Height") && has("42.5 m") &&
+                            has("Battery") && has("43 %") && has("Attitude") && has("Gimbal"),
+                        "Drones page: telemetry cards show position, height, battery, attitude and gimbal");
+                require(has("Reported positions") && has("Decoded packets") && has("Downlink channel") &&
+                            has("2437.5 MHz") && has("plaintext"),
+                        "Drones page: positions sketch, packet list and downlink identity");
+                require(has("Probably the same drone as") && has("Lightbridge link timing where this aircraft's downlink"),
+                        "Drones page: the decoded aircraft and its link-only row are one drone");
+                snapshot("lightbridge-telemetry");
+                page.lb_packet = aircraft.front()->recent.front().serial;
+                page_frame();
+                page_frame();
+                require(has("Selected packet") && has("CRC16 valid") && has("Copy bytes") && has("55 1f"),
+                        "Drones page: a clicked packet shows its fields, checks and bytes");
+                snapshot("lightbridge-packet");
+                require(!followed, "Drones page: drawing alone does not follow an aircraft");
+                in.lightbridge_following_hz = 2437.5e6;
+                page_frame();
+                require(has("Stop following") && has("following"), "Drones page: a followed aircraft says so");
+                in.lightbridge_following_hz = 0;
+                scene.erase(d.id);
+                page.lb_packet = 0;
+            }
             in.rows = &rows;
             page.selected = "pkt";
             page_frame();
@@ -807,6 +864,20 @@ void drones_page_tests(Scanner& scanner, drone::Addon& drones, ml::Inference& mo
     require(has("Receiver not connected") && has("Connect receiver") && !setup_opened,
             "Drones page: disconnected state offers Connect receiver");
     scanner.set_active_band(BAND_COORDINATED);
+    scanner.stop();
+    scanner.set_coordinated_schedule(std::nullopt);
+    require(scanner.set_wifi_sample_rate(50e6), "Select wideband session");
+    in.started = in.connected = true;
+    scanner.start();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (scanner.status().wifi_actual_rate_hz != 50e6 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    page_frame();
+    require(has("50.000 MS/s actual") && has("5.1 GHz") && has("5.8 GHz") &&
+            has("Native 50 MS/s timing and link clock") && has("filtered 20 MS/s view"), "Wideband Drone page shows readback and both 5 GHz slots");
+    snapshot("wideband");
+    page_frame(900);
+    require(has("50.000 MS/s actual"), "Narrow Drone page keeps rate visible");
 }
 }  // namespace
 
@@ -925,6 +996,18 @@ int main() {
         scanner.set_wifi_fixed_channel(std::nullopt);
         drones_page_tests(scanner, drones, model, state, text);
         scanner.stop();
+        scanner.set_coordinated_schedule(std::nullopt);
+        scanner.set_active_band(BAND_COORDINATED);
+        for (double rate : {50e6, 20e6}) {
+            require(scanner.set_wifi_sample_rate(rate), "Settings rate accepted when stopped");
+            state.editor_loaded = false;
+            frame();
+            require(text.find("Scheduled frequencies and dwell") != std::string::npos, "Coverage offers tune list");
+            if (rate == 50e6)
+                require(text.find("5.1 GHz") != std::string::npos && text.find("5.8 GHz") != std::string::npos &&
+                        text.find("160 ms") != std::string::npos, "Wideband frequency groups and dwell");
+            else require(text.find("160 ms") != std::string::npos, "20 MS/s restores standard frequencies with shorter dwell");
+        }
     } catch (const std::exception& e) {
         std::cerr << "FAIL " << e.what() << '\n';
         rc = 1;

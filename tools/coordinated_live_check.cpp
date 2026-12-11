@@ -43,11 +43,13 @@
 #include "drone_evidence.hpp"
 #include "drones/addon.hpp"
 #include "drones/droneid_followup_wiring.hpp"
+#include "drones/lightbridge_followup_wiring.hpp"
 #include "drones/evidence_log.hpp"
 #include "drones/offset_log.hpp"
 #include "drones/evidence_packet.hpp"
 #include "ml_inference.hpp"
 #include "scanner.hpp"
+#include "shortrange/monitor.hpp"
 
 using namespace rfmon;
 using json = nlohmann::json;
@@ -77,6 +79,8 @@ int main(int argc, char** argv) {
     std::optional<double> rate;  // Wi-Fi capture rate override (as the GUI's custom rate)
     std::string security_record, detection_log, offset_log_path;
     bool with_followup = true;
+    bool with_lightbridge = true, lightbridge_followups = true, follow_lightbridge = false;
+    std::string lightbridge_log;
     double simulate_link_hz = 0;  // test hook: report a link sighting here from 15 s to 75 s
     bool classifier_rows = false;  // with --ml: also open classifier-only rows (off in the app by default)
     for (int i = 1; i < argc; ++i) {
@@ -96,13 +100,22 @@ int main(int argc, char** argv) {
         else if (a == "--security-record" && i + 1 < argc) security_record = std::filesystem::absolute(argv[++i]).string();
         else if (a == "--device" && i + 1 < argc) device = std::string(argv[++i]) == "b210" ? SdrDeviceType::B210 : SdrDeviceType::X310;
         else if (a == "--rate" && i + 1 < argc) rate = std::atof(argv[++i]);
+        else if (a == "--no-lightbridge") with_lightbridge = false;
+        else if (a == "--no-lightbridge-followup") lightbridge_followups = false;
+        else if (a == "--follow-lightbridge") follow_lightbridge = true;
+        else if (a == "--lightbridge-log" && i + 1 < argc) lightbridge_log = std::filesystem::absolute(argv[++i]).string();
         else { std::fprintf(stderr, "usage: %s [--seconds N] [--device x310|b210] [--rate SPS] [--ml] [--classifier-rows] [--json PATH] [--mode BAND] [--channel N] [--security-record PATH] [--retain N] [--export-dir PATH] [--detection-log PATH] [--offset-log PATH]\n", argv[0]); return 2; }
     }
+    // Lightbridge downlink (when built): --no-lightbridge for an A/B run, --no-lightbridge-followup
+    // keeps its extra visits off, --follow-lightbridge follows the first decoded aircraft (as the
+    // Drones page button), --lightbridge-log PATH writes every decoded packet as one JSON line.
     char tmp[] = "/tmp/rfmon-coordinated-live-XXXXXX";
     if (!mkdtemp(tmp)) return 1;
     const auto cwd = std::filesystem::current_path();
     std::filesystem::current_path(tmp);  // relative logs (LoRa fingerprints) stay in the temporary root
 
+    shortrange::Monitor short_range;
+    short_range.enable(true);
     ml::Inference model;
     drone::Addon drones;
     symbol_timing::Monitor timing_monitor;
@@ -110,6 +123,21 @@ int main(int argc, char** argv) {
     droneid_followup::Followup followup;
     droneid_followup::connect(followup, timing_monitor, drones);
     followup.set_enabled(with_followup);
+    lightbridge::Config lb_config;
+#ifdef RFMON_LIGHTBRIDGE_WORKER
+    lb_config.worker = RFMON_LIGHTBRIDGE_WORKER;
+    lb_config.maps = RFMON_LIGHTBRIDGE_MAPS;
+    lb_config.manifest = RFMON_LIGHTBRIDGE_MANIFEST;
+#endif
+    lightbridge::Monitor lb_monitor(lb_config);
+    lightbridge_followup::Followup lb_followup;
+    lightbridge_followup::connect(lb_followup, timing_monitor, lb_monitor);
+    lb_followup.set_enabled(with_lightbridge && lightbridge_followups);
+    std::optional<std::ofstream> lb_log;
+    if (!lightbridge_log.empty()) lb_log.emplace(lightbridge_log);
+    std::set<uint64_t> lb_logged;
+    // Per aircraft: how often its telemetry refreshed (OSD / battery / gimbal) on the app's clock.
+    std::map<int, std::map<std::string, std::vector<double>>> lb_updates;
     drone_claims::Store drone_store;
     // The GUI's carrier-offset log (data/drone_offsets.jsonl), written where asked so
     // drone_log_replay can replay the run through the Drones page's grouping.
@@ -148,7 +176,9 @@ int main(int argc, char** argv) {
                     last_band = r.band;
                 }
                 drones.observe(iq, r);
+                lb_monitor.observe(iq, r);
                 model.observe(iq, r);
+                short_range.observe(iq, r);
                 timing_monitor.observe(iq, r);
             },
             [&](const wifi_security::FrameEvent& f) {
@@ -165,6 +195,8 @@ int main(int argc, char** argv) {
         drones.native_max_capture_s = mode == BAND_COORDINATED ? 3600 : 0.160;
         drones.native.start(true, true);  // as Addon::start_unified does
         scanner.set_droneid_followup(&followup);
+        scanner.set_lightbridge_followup(&lb_followup);
+        if (with_lightbridge) lb_monitor.start();
         drones.remote_id.enable(true);
         if (with_ml) {
             ml::Options o;
@@ -213,7 +245,26 @@ int main(int argc, char** argv) {
                 for (const auto& packet : drones.native.snapshot().native_packets)
                     if (const auto added = ingest_native_packet(drone_store, packet, now); added && offset_log)
                         offset_log->packet(added->first, added->second);
-                drone_rows = detections(drone_store, now, remote_id_sightings(drones.remote_id.snapshot(), now));
+                const auto lb_aircraft = lb_monitor.aircraft();
+                drone_rows = detections(drone_store, now, remote_id_sightings(drones.remote_id.snapshot(), now), lb_aircraft);
+                for (const auto& a : lb_aircraft) {
+                    if (follow_lightbridge && lb_followup.focus_hz() == 0 && a->channel_hz > 0)
+                        lb_followup.focus(a->channel_hz, Scanner::now_steady_s());
+                    for (const auto& p : a->recent) {
+                        if (!lb_logged.insert(p.serial).second) continue;
+                        const double t = std::chrono::duration<double>(p.observed - t0).count();
+                        for (const char* msg : {"GPS / attitude (OSD general)", "Battery", "Gimbal attitude", "Home point"})
+                            if (p.label == msg) lb_updates[a->id][msg].push_back(t);
+                        if (lb_log) {
+                            json fields = json::object();
+                            for (const auto& f : p.fields) fields[f.name] = f.text;
+                            *lb_log << json{{"t_s", t}, {"aircraft", a->id}, {"model", a->model}, {"label", p.label},
+                                            {"channel_hz", p.channel_hz}, {"rx_center_hz", p.rx_center_hz},
+                                            {"modulation", p.modulation}, {"key", p.key}, {"sequence", p.sequence},
+                                            {"summary", p.summary}, {"fields", fields}}.dump() << "\n";
+                        }
+                    }
+                }
                 const auto classifier = model.snapshot();
                 add_universal_claims(drone_rows, classifier);
                 classifier_sightings.ingest(classifier, now);
@@ -251,6 +302,15 @@ int main(int argc, char** argv) {
                             static_cast<unsigned long long>(n.o4_windows), static_cast<unsigned long long>(m.processed),
                             static_cast<unsigned long long>(m.dropped), static_cast<unsigned long long>(m.stale),
                             s.error.empty() ? "" : " ERROR: ", s.error.c_str());
+                if (lb_monitor.running()) {
+                    const auto lbs = lb_monitor.stats();
+                    const auto lbf = lb_followup.status();
+                    std::printf("          lightbridge: %s | visits %llu decoded, busy %llu, long %llu, band/rate %llu | packets %llu | %.0f ms last visit, copy %.1f ms | follow-up targets %zu visits %llu gave up %llu%s\n",
+                                lbs.status.c_str(), (unsigned long long)lbs.visits_decoded, (unsigned long long)lbs.skipped_busy,
+                                (unsigned long long)lbs.skipped_long, (unsigned long long)(lbs.skipped_band + lbs.skipped_rate),
+                                (unsigned long long)lbs.packets, lbs.last_visit_ms, lbs.copy_ms, lbf.targets.size(),
+                                (unsigned long long)lbf.visits, (unsigned long long)lbf.gave_up, lbf.focus_hz > 0 ? " FOLLOWING" : "");
+                }
                 const auto fs = followup.status();
                 std::printf("          rows=%zu followup visits=%llu open24=%d open58=%d | priority chunks=%llu displaced=%llu\n", drone_rows.size(),
                             static_cast<unsigned long long>(st.followup_visits), int(fs.bands[0].open), int(fs.bands[1].open),
@@ -310,12 +370,24 @@ int main(int argc, char** argv) {
         const auto retained_seqs = scanner.retained_capture_seqs();
         scanner.stop();
         scanner.set_droneid_followup(nullptr);
+        scanner.set_lightbridge_followup(nullptr);
+        const auto lb_stats = lb_monitor.stats();
+        const auto lb_final = lb_monitor.aircraft();
+        const auto lb_follow = lb_followup.status();
+        lb_monitor.stop();
         timing_monitor.stop();
         drones.native.stop();
         drones.remote_id.enable(false);
         model.stop();
 
         json out;
+        const auto sr = short_range.snapshot();
+        out["short_range"] = {{"offered", sr.offered}, {"decoded", sr.decoded_captures},
+            {"busy", sr.dropped_busy}, {"unsupported", sr.unsupported}, {"ble_packets", sr.ble_packets},
+            {"zigbee_frames", sr.zigbee_frames}};
+        for (const auto& v : visits)
+            if (!v.in_progress) out["completed_visits"].push_back({{"cycle", v.cycle}, {"center_hz", v.center_hz},
+                {"rate_hz", v.rate_hz}, {"valid", v.valid}, {"admitted", v.analysed}, {"acquired_s", v.acquired_s}});
         out["device"] = device == SdrDeviceType::X310 ? "X310" : "B210";
         out["wifi_rate_override_hz"] = rate ? json(*rate) : json(nullptr);
         out["mode"] = mode;
@@ -331,7 +403,7 @@ int main(int argc, char** argv) {
         out["empty_captures"] = st.empty_captures;
         for (size_t i = 0; i < st.slots.size(); ++i) {
             const auto& sl = st.slots[i];
-            out["slots"].push_back({{"band", sl.band}, {"visits", sl.visits}, {"valid", sl.valid_visits},
+            out["slots"].push_back({{"name", sl.name}, {"band", sl.band}, {"visits", sl.visits}, {"valid", sl.valid_visits},
                                     {"analysed", sl.analysed_visits}, {"lane_drops", sl.lane_drops},
                                     {"acquired_s", sl.acquired_s}, {"analysed_s", sl.analysed_s},
                                     {"configured_sweep_s", i < st.estimate.slots.size() ? st.estimate.slots[i].sweep_s : 0},
@@ -339,9 +411,13 @@ int main(int argc, char** argv) {
         }
         // Order check over retained visits: within a cycle, slots in order.
         uint64_t order_violations = 0;
-        auto rank = [](const std::string& b) { return b == BAND_SUB_GHZ ? 0 : b == BAND_WIFI_2G4 ? 1 : 2; };
+        auto rank = [&](const coord::VisitRecord& v) {
+            if (v.band == BAND_SUB_GHZ) return 0;
+            if (v.band == BAND_WIFI_2G4) return 1;
+            return st.slots.size() == 4 && v.center_hz > 5.5e9 ? 3 : 2;
+        };
         for (size_t i = 1; i < visits.size(); ++i)
-            if (visits[i].cycle == visits[i - 1].cycle && rank(visits[i].band) < rank(visits[i - 1].band)) ++order_violations;
+            if (visits[i].cycle == visits[i - 1].cycle && rank(visits[i]) < rank(visits[i - 1])) ++order_violations;
         out["visit_order_violations"] = order_violations;
         double max_overrun = 0;
         for (const auto& v : visits)
@@ -379,6 +455,8 @@ int main(int argc, char** argv) {
         out["wifi5_groups"] = scanner.snapshot(BAND_WIFI_5G).size();
         out["native"] = {{"messages", drones.native_chunks.load()}, {"offered", drones.native_offered.load()},
                          {"omitted", drones.native_omitted.load()}, {"unhealthy", drones.native_unhealthy.load()},
+                         {"dropped_invalid", native.dropped_invalid}, {"dropped_busy", native.dropped_busy},
+                         {"dropped_full", native.dropped_full}, {"displaced_chunks", native.displaced_chunks},
                          {"samples", native.samples}, {"dropped", native.dropped}, {"discontinuities", native.discontinuities},
                          {"packets", native.native_packet_count}, {"o4_windows", native.o4_windows},
                          {"o4_candidates", native.o4_candidates}, {"errors", native.analysis_errors}, {"status", native.status},
@@ -405,10 +483,7 @@ int main(int argc, char** argv) {
                                {"acquired_s", st.followup_acquired_s}, {"bands", bands}};
             out["drone_rows"] = {{"refreshes", row_refreshes}, {"refreshes_with_rows", refreshes_with_rows}, {"rows_seen", rows_seen},
                                  {"log_failed", drone_log.failed()}};
-            out["native"]["dropped_full"] = native.dropped_full;
-            out["native"]["dropped_busy"] = native.dropped_busy;
             out["native"]["priority_chunks"] = native.priority_chunks;
-            out["native"]["displaced_chunks"] = native.displaced_chunks;
             out["native"]["end_to_end_ms_last"] = native.end_to_end_ms;
         }
         out["drone_tracks"] = nlohmann::json::array();
@@ -420,6 +495,49 @@ int main(int argc, char** argv) {
                      {"error", ml_state.error}, {"universal", ml_state.universal},
                      {"classifier_captures", classifier_types}, {"classifier_named", classifier_named},
                      {"classifier_refused", classifier_reasons}, {"classifier_only_rows", classifier_rows}};
+        {
+            json aircraft = json::array();
+            for (const auto& a : lb_final) {
+                json telemetry = json::object();
+                for (const auto& key : a->order) {
+                    const auto& f = a->fields.at(key);
+                    if (f.confidence != "raw") telemetry[f.name] = f.text + (f.unit.empty() ? "" : " " + f.unit);
+                }
+                json intervals = json::object();
+                for (const auto& [msg, times] : lb_updates[a->id]) {
+                    std::vector<double> gaps;
+                    for (std::size_t i = 1; i < times.size(); ++i) if (times[i] - times[i - 1] > 0.05) gaps.push_back(times[i] - times[i - 1]);
+                    std::sort(gaps.begin(), gaps.end());
+                    intervals[msg] = {{"packets", times.size()}, {"refreshes", gaps.size() + (times.empty() ? 0 : 1)},
+                                      {"median_gap_s", gaps.empty() ? 0 : gaps[gaps.size() / 2]},
+                                      {"p90_gap_s", gaps.empty() ? 0 : gaps[gaps.size() * 9 / 10]}};
+                }
+                const auto row = drone_rows.find(lightbridge::row_id(a->id));
+                aircraft.push_back({{"id", a->id}, {"model", a->model}, {"label", a->label}, {"session", a->session},
+                                    {"key", a->key}, {"channel_hz", a->channel_hz}, {"modulation", a->modulation},
+                                    {"packets", a->packets}, {"fields", a->fields.size()},
+                                    {"tier", row == drone_rows.end() ? "no row at end" : drone_claims::tier_name(drone_claims::verdict(row->second).tier)},
+                                    {"telemetry", telemetry}, {"refresh", intervals}});
+            }
+            json targets = json::array();
+            for (const auto& t : lb_follow.targets) targets.push_back({{"hz", t.hz}, {"exact", t.exact}, {"visits", t.visits}});
+            out["lightbridge"] = {{"enabled", with_lightbridge}, {"built", lb_stats.built}, {"status", lb_stats.status},
+                                  {"maps", lb_stats.maps}, {"offered", lb_stats.offered}, {"accepted", lb_stats.accepted},
+                                  {"priority", lb_stats.priority}, {"skipped_busy", lb_stats.skipped_busy},
+                                  {"skipped_long", lb_stats.skipped_long}, {"skipped_band", lb_stats.skipped_band},
+                                  {"skipped_rate", lb_stats.skipped_rate}, {"skipped_unhealthy", lb_stats.skipped_unhealthy},
+                                  {"displaced", lb_stats.displaced}, {"visits_decoded", lb_stats.visits_decoded},
+                                  {"samples_decoded", lb_stats.samples_decoded}, {"packets", lb_stats.packets},
+                                  {"unmapped", lb_stats.unmapped}, {"worker_errors", lb_stats.worker_errors},
+                                  {"restarts", lb_stats.restarts}, {"max_visit_ms", lb_stats.max_visit_ms},
+                                  {"max_copy_ms", lb_stats.max_copy_ms}, {"bursts_read", lb_stats.bursts_read}, {"worker_peak_mb", lb_stats.worker_peak_mb},
+                                  {"aircraft", aircraft},
+                                  {"followup", {{"enabled", with_lightbridge && lightbridge_followups}, {"planned", lb_follow.planned},
+                                                {"visits", lb_follow.visits}, {"valid", lb_follow.valid_visits},
+                                                {"requests", lb_follow.requests}, {"gave_up", lb_follow.gave_up},
+                                                {"suppressed", lb_follow.suppressed}, {"expired", lb_follow.expired},
+                                                {"focus_hz_at_end", lb_follow.focus_hz}, {"targets_at_end", targets}}}};
+        }
         out["vm_hwm_mb"] = vm_hwm_kb() / 1024.0;
         out["retained_captures"] = retained_seqs.size();
         out["evidence_export"] = export_info;

@@ -34,6 +34,7 @@ inline Clock::time_point row_observed(const Detection& row, Clock::time_point no
     auto seen = Clock::time_point{};
     if (row.timing) seen = row.timing->observed;
     if (row.packet) seen = std::max(seen, row.packet->observed);
+    if (row.lightbridge) seen = std::max(seen, row.lightbridge->last);
     for (const auto& rid : row.remote_id) seen = std::max(seen, rid.observed);
     if (row.universal && row.universal->classifier_only) seen = std::max(seen, row.universal->last_observed);
     return seen == Clock::time_point{} ? now : std::min(seen, now);
@@ -42,6 +43,7 @@ inline Clock::time_point row_observed(const Detection& row, Clock::time_point no
 inline Clock::time_point row_first_observed(const Detection& row, Clock::time_point now) {
     if (row.timing && row.timing->observed != Clock::time_point{}) now = std::min(now, row.timing->observed);
     if (row.packet && row.packet->observed != Clock::time_point{}) now = std::min(now, row.packet->observed);
+    if (row.lightbridge && row.lightbridge->first != Clock::time_point{}) now = std::min(now, row.lightbridge->first);
     for (const auto& rid : row.remote_id)
         if (rid.observed != Clock::time_point{}) now = std::min(now, rid.observed);
     if (row.universal && row.universal->classifier_only && row.universal->first_observed != Clock::time_point{})

@@ -35,6 +35,7 @@ struct State {
     bool follow = true, open_only = true;
     std::vector<Observation> paused;
     std::optional<Observation> selected;
+    std::optional<std::pair<int64_t, Protocol>> band_device_group; // receive center in Hz
     std::optional<std::pair<Protocol, uint64_t>> incident;
 };
 

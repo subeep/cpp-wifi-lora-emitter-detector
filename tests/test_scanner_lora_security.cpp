@@ -6,6 +6,7 @@
 #include <nlohmann/json.hpp>
 #include <fstream>
 #include <cctype>
+#include <cmath>
 #include <kissfft/kiss_fft.h>
 #include <chrono>
 #include <set>
@@ -56,6 +57,20 @@ int main(){char tmp[]="/tmp/rfmon-scanner-lora-XXXXXX";if(!mkdtemp(tmp))return 1
             "Production LoRa scanner submits decoded evidence and coverage to consumer");
         const auto display=scanner.lora_packets();
         check(!display.empty()&&!scanner.lora_capture_pending(),"Existing LoRa GUI rows and requested capture save still work");
+        auto attenuated_iq = fixture.iq;
+        for (auto& sample : attenuated_iq) sample *= .5f;
+        const auto attenuated = analyze_lora_capture(attenuated_iq, fixture.sample_rate_hz, 888e6);
+        bool power_tracks_iq = false;
+        for (const auto& row : display) {
+            if (row.crc != LoraPacketRow::Crc::Valid || !row.power_dbfs) continue;
+            for (const auto& weak : attenuated) {
+                if (weak.crc == LoraPacketRow::Crc::Valid && weak.power_dbfs && weak.payload_hex == row.payload_hex &&
+                    weak.sf == row.sf && weak.bandwidth_khz == row.bandwidth_khz &&
+                    std::abs(*row.power_dbfs - *weak.power_dbfs - 6.0206) < .1)
+                    power_tracks_iq = true;
+            }
+        }
+        check(power_tracks_iq, "LoRa received power tracks the amplitude of the decoded packet");
         bool tagged=false;
         for(const auto& row:display)if(row.header_valid) {
             check(row.decoder_data_start.has_value() && row.reception_id.find("/session-1/capture-1/reception-")!=std::string::npos && row.reception_hypotheses>=1,

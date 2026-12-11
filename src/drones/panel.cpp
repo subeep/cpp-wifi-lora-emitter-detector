@@ -95,9 +95,12 @@ void draw_native_results(const Snapshot& native, bool offline) {
         (unsigned long long)native.native_packet_count,(unsigned long long)native.o4_windows,(unsigned long long)native.o4_candidates);
     ImGui::Text("Processed samples: %llu | queue: %zu | dropped samples: %llu | errors: %llu",
         (unsigned long long)native.samples,native.queue_depth,(unsigned long long)native.dropped,(unsigned long long)native.analysis_errors);
+    ImGui::Text("Queue limits: %zu chunks / %.0f M samples | Lost chunks: full %llu (displaced %llu), busy %llu, invalid %llu",
+        kNativeQueueChunks,kNativeQueueSamples/1e6,(unsigned long long)native.dropped_full,
+        (unsigned long long)native.displaced_chunks,(unsigned long long)native.dropped_busy,(unsigned long long)native.dropped_invalid);
     ImGui::Text("Native compute: %.1f ms | queue age: %.1f ms | end-to-end: %.1f ms",native.processing_ms,native.queue_age_ms,native.end_to_end_ms);
     if(offline) ImGui::TextWrapped("One contiguous interval of at most 160 ms. Strongest-channel selection can miss a weaker emitter; a shorter interval around a packet can decode where a longer one does not. O4 windows need 80/160 ms supporting history; no candidates is not proof of absence.");
-    else ImGui::TextWrapped("At most 160 ms contiguous input per capture; queue holds one job. Gaps reset temporal evidence. Strongest-channel selection can miss a simultaneous weaker emitter. O4 windows need 80/160 ms supporting history; no candidates is not proof of absence.");
+    else ImGui::TextWrapped("Coordinated visits use consecutive messages of up to 160 ms each. Gaps reset temporal evidence. Strongest-channel selection can miss a simultaneous weaker emitter. O4 windows need 80/160 ms supporting history; no candidates is not proof of absence.");
     if(!native.o4_latest.empty()&&ImGui::TreeNode("Latest O4 evidence (retained; not an identity)")) {
         ImGui::TextWrapped("%s",native.o4_latest.c_str());ImGui::TreePop();
     }

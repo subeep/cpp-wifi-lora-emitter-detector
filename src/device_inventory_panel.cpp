@@ -41,7 +41,7 @@ struct Recency { const char* label; int64_t seconds; };
 constexpr Recency kRecency[] = {{"Any time", 0}, {"Last minute", 60}, {"Last 10 minutes", 600},
                                 {"Last hour", 3600}, {"Last 24 hours", 86400}};
 
-enum Column { ColTechnology, ColIdentifier, ColName, ColKind, ColRole, ColVendor, ColChannel, ColSeen, ColPower, ColLast, ColFirst, ColCount };
+enum Column { ColTechnology, ColIdentifier, ColName, ColKind, ColRole, ColVendor, ColChannel, ColSeen, ColLast, ColPower, ColFirst, ColCount };
 
 // Sort key per column; ties fall back to the identifier so rows never jump.
 bool less(const Device& a, const Device& b, int column) {
@@ -128,7 +128,7 @@ void draw_inspector(PanelState& st, const std::vector<Device>& devices, int64_t 
             row("Last receive center", center);
         }
         row("Seen", std::to_string(d.observations) + " " + d.observations_unit);
-        if (d.power_db) { char b[32]; std::snprintf(b, sizeof b, "%.1f dB (relative)", *d.power_db); row("Last power", b); }
+        if (d.power_db) { char b[32]; std::snprintf(b, sizeof b, "%.1f dBFS", *d.power_db); row("RSSI", b); }
         row("First seen", clock_time(d.first_seen));
         const auto last_seen = actions && d.last_reception ? d.last_reception->unix_s : d.last_seen;
         row("Last seen", clock_time(last_seen) + " (" + ago(last_seen, now) + ")");
@@ -175,9 +175,10 @@ void draw_panel(PanelState& st, const std::vector<Device>& devices, int64_t now,
         ImGui::TableSetupColumn("Vendor", ImGuiTableColumnFlags_WidthFixed | extra, 160);
         ImGui::TableSetupColumn("Channel", ImGuiTableColumnFlags_WidthFixed, 120);
         ImGui::TableSetupColumn("Seen", ImGuiTableColumnFlags_WidthFixed | extra, 80);
-        ImGui::TableSetupColumn("Power", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_DefaultHide, 70);
         ImGui::TableSetupColumn("Last seen", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_DefaultSort |
                                 ImGuiTableColumnFlags_PreferSortDescending, 90);
+        ImGui::TableSetupColumn(actions ? "RSSI (dBFS)" : "Power", ImGuiTableColumnFlags_WidthFixed |
+                                (actions ? ImGuiTableColumnFlags_None : ImGuiTableColumnFlags_DefaultHide), 98);
         ImGui::TableSetupColumn("First seen", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_DefaultHide, 90);
         ImGui::TableSetupScrollFreeze(2, 1);
         ImGui::TableHeadersRow();
@@ -212,9 +213,9 @@ void draw_panel(PanelState& st, const std::vector<Device>& devices, int64_t now,
                 ImGui::TableNextColumn(); ImGui::TextUnformatted(d.vendor.c_str());
                 ImGui::TableNextColumn(); ImGui::TextUnformatted(d.channel.c_str());
                 ImGui::TableNextColumn(); ImGui::Text("%llu", static_cast<unsigned long long>(d.observations));
+                ImGui::TableNextColumn(); ImGui::TextUnformatted(ago(d.last_seen, now).c_str());
                 ImGui::TableNextColumn();
                 if (d.power_db) ImGui::Text("%.1f", *d.power_db); else ImGui::TextDisabled("-");
-                ImGui::TableNextColumn(); ImGui::TextUnformatted(ago(d.last_seen, now).c_str());
                 ImGui::TableNextColumn(); ImGui::TextUnformatted(ago(d.first_seen, now).c_str());
                 ImGui::PopID();
             }

@@ -2,7 +2,7 @@
 
 No radio ownership and no network listeners. Loads one package (`universal_package.py`).
 
-Per 8 ms interval (20 MSps only; the network was trained on 20 MSps views and nothing else):
+Per 8 ms interval (20 MSps directly, or one filtered 20 MSps view from 50 MSps):
   - the existing spectrogram (also sent as the STFT preview) pooled to the training input, and
     the 29 measured facts;
   - gated type scores for the interval (the family gate: a type only where its own measurement
@@ -13,6 +13,7 @@ the type (or none), the ranked models of that type (up to 3) and whether they pa
 limits (score and distance). Rows, agreement across captures and the family check against the
 row's measured link are the app's job.
 """
+from dataclasses import replace
 import argparse
 import os
 from pathlib import Path
@@ -27,10 +28,11 @@ os.environ['OMP_NUM_THREADS'] = '2'
 os.environ['OPENBLAS_NUM_THREADS'] = '2'
 os.environ['MKL_NUM_THREADS'] = '2'
 import numpy as np
+from scipy.signal import resample_poly
 import torch
 from tools.drone_ml.common import sha256
 from tools.drone_ml.live_worker import receive, send, stft_preview
-from tools.drone_ml.preprocess import spectrogram
+from tools.drone_ml.preprocess import spectrogram, select_offset
 from tools.drone_ml.universal_c2_train import Runner, TwoLevel
 from tools.drone_ml.universal_c4 import Namer, Views, explain
 from tools.drone_ml.universal_cache import CONFIG
@@ -93,18 +95,28 @@ def capture_decision(pkg, run, namer, items, expected):
 def handle(pkg, run, namer, captures, request, iq):
     rate = float(request['sample_rate_hz'])
     base = dict(status='insufficient_evidence', candidate='', top_candidates=[], selected_offset_hz=0.0)
-    if rate != RATE:
-        base['reason'] = ['universal classifier is trained on 20 MSps views only']
+    if rate not in (RATE, 50_000_000):
+        base['reason'] = ['universal classifier accepts 20 or 50 MSps input']
         return base, None
     x = np.asarray(iq, np.complex64)
     if not np.isfinite(x).all() or float(np.mean(np.abs(x - x.mean()) ** 2)) < 1e-24:
         base['reason'] = ['nonfinite or constant IQ']
-        # A 20 MSps capture still ends with a decision when its last interval is refused.
+        # A capture still ends with a decision when its last interval is refused.
         if captures.add(request, None):
             base['universal'] = dict(schema=SCHEMA, interval=dict(types={}, allowed=[]),
                                      capture=capture_decision(pkg, run, namer, captures.items,
                                                               int(request.get('interval_count', 1))))
         return base, None
+    # Keep one model vote per interval. The source clock and time offsets
+    # remain in the echoed request. Spectrum and measured features must use
+    # exactly the same band, duration and scaling.
+    offset = 0.0
+    if rate == 50_000_000:
+        offset = select_offset(x, rate, replace(CONFIG, auto_frequency_view=True))
+        shifted = x * np.exp(-2j * np.pi * offset * np.arange(x.size) / rate) if offset else x
+        x = np.asarray(resample_poly(shifted, 2, 5, window=('kaiser', 8.6)), np.complex64)
+        if x.size != 160_000:
+            raise ValueError('incorrect model interval length')
     image = spectrogram(x, RATE, CONFIG)
     f = extract(x)
     item = dict(spec=pooled(image), facts=np.asarray(f['values'], np.float32), available=np.asarray(f['available'], bool))
@@ -113,7 +125,7 @@ def handle(pkg, run, namer, captures, request, iq):
     item['out'] = (gt, ml, am, z)
     types = pkg['types']
     order = np.argsort(-gt[0])
-    result = dict(status='ok', candidate=types[order[0]], selected_offset_hz=0.0,
+    result = dict(status='ok', candidate=types[order[0]], selected_offset_hz=offset,
                   top_candidates=[dict(label=types[j], score=float(gt[0][j])) for j in order[:3]],
                   reason=['type scores after the family gate; model names come once per capture'])
     universal = dict(schema=SCHEMA, interval=dict(types={t: round(float(gt[0][j]), 4) for j, t in enumerate(types)},

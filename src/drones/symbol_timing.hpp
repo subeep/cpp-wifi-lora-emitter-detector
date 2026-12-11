@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <complex>
 #include <cstddef>
 #include <memory>
@@ -29,7 +30,11 @@ using Fractions = std::array<double, hypotheses.size()>;
 // grid modulo one spacing. At a fractional lag the phase is interpolated between the two
 // neighbouring samples (whose phase difference is the signal's own baseband frequency).
 using Phases = std::array<std::complex<double>, hypotheses.size()>;
-bool supported_rate(double rate);
+// Both estimators use the actual input clock. Keep untested rates out
+// of the live path, including UHD coercions to other clock divisions.
+inline bool supported_rate(double rate) {
+    return (rate >= 20e6 && rate <= 25e6) || std::abs(rate - 50e6) < 1.0;
+}
 std::size_t block_start(std::size_t total, std::size_t index, std::size_t count);
 const char* group(const Fractions& fractions);
 

@@ -158,6 +158,39 @@ int main() {
     if (!mkdtemp(tmp)) return 1;
     const auto cwd = fs::current_path();
     fs::current_path(tmp);  // LoRa fingerprint log is relative
+    for (double rate : {48e6, 50e6}) {
+        auto radio = std::make_shared<Shared>();
+        Scanner scanner(tmp);
+        scanner.set_device_type(SdrDeviceType::B210);
+        std::string connected_args;
+        ScannerTestAccess::set_device_factory(scanner, [radio, &connected_args](const DeviceProfile& profile, std::optional<double>) {
+            connected_args = profile.device_args;
+            return std::unique_ptr<CaptureDevice>(new FakeRadio(radio));
+        });
+        check(scanner.set_wifi_sample_rate(rate), "Wideband rate accepted");
+        auto plan = scanner.effective_coordinated_schedule();
+        check(plan.slots.size() == 4, "Four-band preview");
+        if (plan.slots.size() != 4) continue;
+        // Preserve the production rate, order and cursor logic. Shorten only
+        // dwell and settling for this paced fake-radio integration test.
+        for (auto& slot : plan.slots) slot.dwell_s = 0.05;
+        plan.settle_s = 0;
+        scanner.set_coordinated_schedule(plan);
+        scanner.set_active_band(BAND_COORDINATED);
+        scanner.start();
+        const size_t cycles = 5; // Exercise all coverage windows and wrap each cursor.
+        check(wait_for([&] { return scanner.coordinated_status().cycle >= cycles; }, 60), "Full wideband rotation");
+        scanner.stop();
+        check(connected_args == "type=b200,num_recv_frames=896,recv_frame_size=16360", "Wideband receive queue");
+        const auto calls = radio->snapshot();
+        bool ok = calls.size() >= 4 * cycles;
+        for (size_t i = 0; ok && i < 4 * cycles; ++i) {
+            const auto& list = plan.slots[i % 4].visits;
+            const auto& v = list.at((i / 4) % list.size());
+            ok = calls[i].center == v.center_hz && calls[i].rate == v.sample_rate_hz;
+        }
+        check(ok, "Wideband execution matches preview across rotation", std::to_string(rate));
+    }
     auto shared = std::make_shared<Shared>();
     // Real SX1262 packet (500 kHz), embedded 485 kHz above the sub-GHz centre:
     // it must decode on the derived 865.985 MHz LoRa channel.

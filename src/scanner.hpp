@@ -20,6 +20,7 @@
 #include "config.hpp"
 #include "coordinated_schedule.hpp"
 #include "drones/droneid_followup.hpp"
+#include "drones/lightbridge_followup.hpp"
 #include "lora_capture.hpp"
 #include "lora_master.hpp"
 #include "lora_observation.hpp"
@@ -279,6 +280,7 @@ public:
     // for extra drone-only visits and reports the captures they produced. Not owned; must
     // outlive the scanner or be cleared with nullptr. Safe to set while running.
     void set_droneid_followup(droneid_followup::Followup* followup) { droneid_followup_.store(followup); }
+    void set_lightbridge_followup(lightbridge_followup::Followup* followup) { lightbridge_followup_.store(followup); }
 
     // Opt-in evidence retention: after the Wi-Fi processing lane has finished
     // with a Wi-Fi/drone capture, keep its IQ (moved, not copied) for the most
@@ -509,6 +511,7 @@ private:
     mutable std::mutex status_mutex_;
     ScannerStatus status_;
     std::atomic<droneid_followup::Followup*> droneid_followup_{nullptr};
+    std::atomic<lightbridge_followup::Followup*> lightbridge_followup_{nullptr};
     CoordinatedStatus coordinated_status_;           // guarded by status_mutex_
     std::deque<coord::VisitRecord> coordinated_visits_; // guarded by status_mutex_
     mutable std::mutex retention_mutex_;

@@ -90,7 +90,7 @@ ImVec4 protocol_colour(Protocol protocol) {
 }
 
 float protocol_button_width(const char* label) {
-    return ImGui::CalcTextSize(label).x + 2 * ImGui::GetStyle().FramePadding.x + prefix_width();
+    return ImGui::CalcTextSize(label, nullptr, true).x + 2 * ImGui::GetStyle().FramePadding.x + prefix_width();
 }
 
 bool protocol_button(Protocol protocol, const char* label, bool selected, float opacity) {

@@ -213,6 +213,14 @@ std::vector<LoraPacketRow> analyze_lora_packets(const std::vector<std::complex<f
         row.cfo_bins = int(std::lround(p.cfo_bins)); row.ldro = p.ldro;
         row.ldro_ambiguous = p.ldro_ambiguous; row.sync_word = p.sync_word;
         set_lora_integrity(row, p.payload_complete, p.crc_on, p.crc_valid);
+        if (row.crc == LoraPacketRow::Crc::Valid && row.decoder_data_start) {
+            // Measure one payload symbol in the same channelised IQ used by the decoder.
+            const size_t start = *row.decoder_data_start;
+            const size_t end = std::min({start + (size_t(1) << sf), *row.decoder_sample_end, iq.size()});
+            double sum = 0;
+            for (size_t sample = start; sample < end; ++sample) sum += std::norm(iq[sample]);
+            if (sum > 0 && std::isfinite(sum)) row.power_dbfs = 10 * std::log10(sum / (end - start));
+        }
         row.detail += " Sample offset " + std::to_string(p.start_sample) +
             "; preamble drift " + std::to_string(p.drift_bins_per_symbol) + " bins/symbol.";
         if (p.sync_word) {

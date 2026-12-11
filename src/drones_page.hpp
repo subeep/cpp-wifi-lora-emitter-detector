@@ -43,6 +43,11 @@ struct State {
     char recorder_dir[512] = "";    // training recorder folder (filled from Inputs on first use)
     std::vector<Package> packages;  // classifier packages found on disk (rescanned every few seconds)
     double packages_scanned = -1;
+    // Lightbridge telemetry panel: the packet opened in the list (host serial, 0: none), raw
+    // fields shown, and per card (aircraft|title) the newest reading seen and when it changed.
+    uint64_t lb_packet = 0;
+    bool lb_show_raw = false;
+    std::map<std::string, std::pair<drone_claims::Clock::time_point, double>> lb_card_seen;
 };
 
 struct Inputs {
@@ -61,6 +66,7 @@ struct Inputs {
     std::string packages_root;                // searched by find_packages()
     const drone_claims::LabelledRecorder* recorder = nullptr;  // training recorder (status only)
     std::string recorder_default_dir;
+    double lightbridge_following_hz = 0;      // the channel "Follow this aircraft" holds (0: none)
 };
 
 struct Actions {
@@ -69,6 +75,9 @@ struct Actions {
     std::function<void()> reload_classifier;     // reload a running classifier with *classifier_package
     std::function<void(const std::string&)> start_recording;  // training recorder: start in this folder
     std::function<void()> stop_recording;
+    // Lightbridge follow-up: visit this channel every cycle (empty: not available).
+    std::function<void(double channel_hz)> follow_lightbridge;
+    std::function<void()> stop_following_lightbridge;
 };
 
 void draw(State& state, coordinated::PanelState& coordinated, Scanner& scanner, drone::Addon& drones,
@@ -80,7 +89,7 @@ std::vector<const Detection*> filter_rows(const std::map<std::string, Detection>
                                           Clock::time_point now);
 // Number of rows at each level (drone_claims::Tier value -> count).
 std::map<int, std::size_t> tier_counts(const std::map<std::string, Detection>& rows);
-// The kinds of evidence behind a row, in a fixed order: Link, DroneID, Remote ID, Classifier.
+// The kinds of evidence behind a row, in a fixed order: Link, DroneID, Lightbridge, Remote ID, Classifier.
 std::vector<std::string> evidence_kinds(const Detection& row);
 // Deployable classifier packages under `root`: <dir>/universal_package/universal_v<N>.pt,
 // newest version first. Experiment checkpoints (no decision file) are not listed.

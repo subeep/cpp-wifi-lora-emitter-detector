@@ -1,0 +1,24 @@
+Lightbridge offline qualification, 2026-12-07 08:12:17
+
+[PASS] robustness: baseline: 10 visits of 500 ms
+    packets: 47
+    visits: 10
+[PASS] robustness: 48 MS/s declared: rejected, visible, no crash
+    packets: 0
+    errors: 20
+[PASS] robustness: NaN in visit 4: that visit dropped, others decode
+    packets: 40
+    baseline: 47
+    errors: 2
+[PASS] robustness: radio reconnect every 3 visits: decoder recreated, packets continue
+    packets: 47
+    baseline: 47
+    decoders: 4
+[PASS] robustness: maps missing: worker refuses with a reason
+    reason: Map manifest missing: /tmp/opencode/tmpskmq2600/manifest.json
+[PASS] robustness: QPSK and 64-QAM maps missing: runs, those marked unavailable
+    maps: {'downlink_qam64_map': False, 'downlink_qpsk_map': False, 'downlink_slot_map': True}
+    packets: 0
+    baseline: 47
+[PASS] robustness: slot map altered: hash check refuses it
+    reason: 16-QAM slot map unavailable: hash differs from manifest

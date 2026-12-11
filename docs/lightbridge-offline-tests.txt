@@ -1,0 +1,20 @@
+Internal ctest changing into directory: /tmp/lb-plan-KpfwM2
+Test project /tmp/lb-plan-KpfwM2
+    Start 1: native_decoder_primitives
+1/7 Test #1: native_decoder_primitives ............   Passed    0.01 sec
+    Start 2: scan_policy_and_receiver_lifecycle
+2/7 Test #2: scan_policy_and_receiver_lifecycle ...   Passed    0.00 sec
+    Start 3: consolidated_reports
+3/7 Test #3: consolidated_reports .................   Passed    0.00 sec
+    Start 4: aircraft_payload_semantics
+4/7 Test #4: aircraft_payload_semantics ...........   Passed    0.00 sec
+    Start 5: paired_recorder_logic
+5/7 Test #5: paired_recorder_logic ................   Passed    0.00 sec
+    Start 6: downlink_packets_and_fields
+6/7 Test #6: downlink_packets_and_fields ..........   Passed    1.17 sec
+    Start 7: aircraft_tracker
+7/7 Test #7: aircraft_tracker .....................   Passed    0.00 sec
+
+100% tests passed, 0 tests failed out of 7
+
+Total Test time (real) =   1.20 sec

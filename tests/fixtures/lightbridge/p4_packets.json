@@ -1,0 +1,667 @@
+{
+ "source": "static_20261125_ch19/2468000000.sc16 via lightbridge_replay (Phantom 4, plaintext, 16-QAM)",
+ "packets": [
+  {
+   "aircraft_id": 1,
+   "command_id": 5,
+   "command_label": "Gimbal attitude",
+   "command_set": 4,
+   "device_time_s": 0.0059904,
+   "encryption_mode": 0,
+   "fields": [
+    {
+     "confidence": "verified",
+     "name": "Gimbal pitch",
+     "unit": "\u00b0",
+     "value": 0.0
+    },
+    {
+     "confidence": "verified",
+     "name": "Gimbal roll",
+     "unit": "\u00b0",
+     "value": 0.0
+    },
+    {
+     "confidence": "verified",
+     "name": "Gimbal yaw",
+     "unit": "\u00b0",
+     "value": -11.2
+    },
+    {
+     "confidence": "plausible",
+     "name": "Mode",
+     "unit": "",
+     "value": "yaw-follow"
+    },
+    {
+     "confidence": "raw",
+     "name": "Limit / calibration flags",
+     "unit": "",
+     "value": "0x00"
+    }
+   ],
+   "flags": 0,
+   "header_crc_valid": true,
+   "hex": "551f044e040258280004050000000090ff800000000001ac0e01009bfb8498",
+   "length": 31,
+   "link": "downlink",
+   "offset_s": 0.0059904,
+   "packet_crc_valid": true,
+   "radio": {
+    "burst": 0,
+    "burst_first_sample": 20119808,
+    "carrier_offset_hz": 4905.905233379554,
+    "center_offset_hz": -1494140.625,
+    "channel_hz": 2466505859.375,
+    "cp_coherence": 0.9980603418235209,
+    "good_pilots": 287,
+    "header_rms": 0.04575301476186283,
+    "held_coherence": 0.9993276179929569,
+    "heldout_rms": 0.051580466828321334,
+    "modulation": "qam16",
+    "payload_byte": 7425,
+    "residual_ratio": 0.1997702890156926,
+    "rx_center_hz": 2468000000.0,
+    "symbol_origin": 2,
+    "telemetry_key": 0
+   },
+   "receiver": 2,
+   "receiver_name": "App",
+   "sender": 4,
+   "sender_name": "Gimbal",
+   "sequence": 10328,
+   "summary": "Pitch 0.0\u00b0 roll 0.0\u00b0 yaw -11.2\u00b0 \u00b7 yaw-follow",
+   "time_s": 1.0059904,
+   "visit": 1
+  },
+  {
+   "aircraft_id": 1,
+   "command_id": 128,
+   "command_label": "Camera state",
+   "command_set": 2,
+   "device_time_s": 0.0059904,
+   "encryption_mode": 0,
+   "fields": [
+    {
+     "confidence": "raw",
+     "name": "State flags",
+     "unit": "",
+     "value": "0x00800405"
+    },
+    {
+     "confidence": "plausible",
+     "name": "Camera mode",
+     "unit": "",
+     "value": 0
+    },
+    {
+     "confidence": "plausible",
+     "name": "SD card total",
+     "unit": "MB",
+     "value": 0
+    },
+    {
+     "confidence": "plausible",
+     "name": "SD card free",
+     "unit": "MB",
+     "value": 0
+    },
+    {
+     "confidence": "raw",
+     "name": "Camera type",
+     "unit": "",
+     "value": 6
+    }
+   ],
+   "flags": 0,
+   "header_crc_valid": true,
+   "hex": "553204060102e008000280050480000000000000000000000000000000000000000000000000000000000800060000071d62",
+   "length": 50,
+   "link": "downlink",
+   "offset_s": 0.0059904,
+   "packet_crc_valid": true,
+   "radio": {
+    "burst": 0,
+    "burst_first_sample": 20119808,
+    "carrier_offset_hz": 4905.905233379554,
+    "center_offset_hz": -1494140.625,
+    "channel_hz": 2466505859.375,
+    "cp_coherence": 0.9980603418235209,
+    "good_pilots": 287,
+    "header_rms": 0.04575301476186283,
+    "held_coherence": 0.9993276179929569,
+    "heldout_rms": 0.051580466828321334,
+    "modulation": "qam16",
+    "payload_byte": 7456,
+    "residual_ratio": 0.1997702890156926,
+    "rx_center_hz": 2468000000.0,
+    "symbol_origin": 2,
+    "telemetry_key": 0
+   },
+   "receiver": 2,
+   "receiver_name": "App",
+   "sender": 1,
+   "sender_name": "Camera",
+   "sequence": 2272,
+   "summary": "Photo mode \u00b7 SD none",
+   "time_s": 1.0059904,
+   "visit": 1
+  },
+  {
+   "aircraft_id": 1,
+   "command_id": 241,
+   "command_label": "Component self-test state",
+   "command_set": 0,
+   "device_time_s": 0.2299904,
+   "encryption_mode": 0,
+   "fields": [
+    {
+     "confidence": "raw",
+     "name": "State",
+     "unit": "",
+     "value": "0x00000000"
+    }
+   ],
+   "flags": 0,
+   "header_crc_valid": true,
+   "hex": "551104920902ac0d0000f100000000a4c2",
+   "length": 17,
+   "link": "downlink",
+   "offset_s": 0.2299904,
+   "packet_crc_valid": true,
+   "radio": {
+    "burst": 16,
+    "burst_first_sample": 24599808,
+    "carrier_offset_hz": 4904.613911872674,
+    "center_offset_hz": -1494140.625,
+    "channel_hz": 2466505859.375,
+    "cp_coherence": 0.9985276949150128,
+    "good_pilots": 288,
+    "header_rms": 0.05667869489214469,
+    "held_coherence": 0.9993519143831374,
+    "heldout_rms": 0.04963218845516106,
+    "modulation": "qam16",
+    "payload_byte": 7450,
+    "residual_ratio": 0.19222463932266678,
+    "rx_center_hz": 2468000000.0,
+    "symbol_origin": 2,
+    "telemetry_key": 0
+   },
+   "receiver": 2,
+   "receiver_name": "App",
+   "sender": 9,
+   "sender_name": "Aircraft radio",
+   "sequence": 3500,
+   "summary": "Aircraft radio state 0x00000000",
+   "time_s": 1.2299904,
+   "visit": 1
+  },
+  {
+   "aircraft_id": 1,
+   "command_id": 0,
+   "command_label": "HD-link session",
+   "command_set": 9,
+   "device_time_s": 0.7760384,
+   "encryption_mode": 0,
+   "fields": [
+    {
+     "confidence": "raw",
+     "name": "Session ID (per power-on)",
+     "unit": "",
+     "value": "17d18364a6ab350381a6b685e45d70a0"
+    }
+   ],
+   "flags": 0,
+   "header_crc_valid": true,
+   "hex": "555004cd090e8a1b000900a19494949494949494949494949494949494aa949494949494949494949494940000d30d00000a17d18364a6ab350381a6b685e45d70a02e7f8da81303e996714eb2aaed2a",
+   "length": 80,
+   "link": "downlink",
+   "offset_s": 0.7760384,
+   "packet_crc_valid": true,
+   "radio": {
+    "burst": 55,
+    "burst_first_sample": 35520768,
+    "carrier_offset_hz": 4904.472650051265,
+    "center_offset_hz": -1494140.625,
+    "channel_hz": 2466505859.375,
+    "cp_coherence": 0.9981432773241913,
+    "good_pilots": 287,
+    "header_rms": 0.17477048508035645,
+    "held_coherence": 0.9990377028828221,
+    "heldout_rms": 0.07975160295186914,
+    "modulation": "qam16",
+    "payload_byte": 3270,
+    "residual_ratio": 0.3088766300659354,
+    "rx_center_hz": 2468000000.0,
+    "symbol_origin": 1,
+    "telemetry_key": 0
+   },
+   "receiver": 14,
+   "receiver_name": "Controller radio",
+   "sender": 9,
+   "sender_name": "Aircraft radio",
+   "sequence": 7050,
+   "summary": "Session 17d18364a6ab3503\u2026",
+   "time_s": 1.7760384,
+   "visit": 1
+  },
+  {
+   "aircraft_id": 1,
+   "command_id": 6,
+   "command_label": "Battery",
+   "command_set": 5,
+   "device_time_s": 0.8039936,
+   "encryption_mode": 0,
+   "fields": [
+    {
+     "confidence": "verified",
+     "name": "Charge",
+     "unit": "%",
+     "value": 43
+    },
+    {
+     "confidence": "verified",
+     "name": "Pack voltage",
+     "unit": "V",
+     "value": 15.229
+    },
+    {
+     "confidence": "verified",
+     "name": "Remaining capacity",
+     "unit": "mAh",
+     "value": 2266
+    },
+    {
+     "confidence": "plausible",
+     "name": "Full capacity",
+     "unit": "mAh",
+     "value": 5272
+    },
+    {
+     "confidence": "plausible",
+     "name": "Health",
+     "unit": "%",
+     "value": 98
+    },
+    {
+     "confidence": "plausible",
+     "name": "Charge cycles",
+     "unit": "",
+     "value": 24
+    },
+    {
+     "confidence": "plausible",
+     "name": "Error flags",
+     "unit": "",
+     "value": "0x00000000"
+    },
+    {
+     "confidence": "verified",
+     "name": "Current",
+     "unit": "A",
+     "value": -1.3
+    },
+    {
+     "confidence": "verified",
+     "name": "Cell 1 voltage",
+     "unit": "V",
+     "value": 3.806
+    },
+    {
+     "confidence": "verified",
+     "name": "Cell 2 voltage",
+     "unit": "V",
+     "value": 3.804
+    },
+    {
+     "confidence": "verified",
+     "name": "Cell 3 voltage",
+     "unit": "V",
+     "value": 3.806
+    },
+    {
+     "confidence": "verified",
+     "name": "Cell 4 voltage",
+     "unit": "V",
+     "value": 3.787
+    },
+    {
+     "confidence": "raw",
+     "name": "Serial field",
+     "unit": "",
+     "value": 1
+    },
+    {
+     "confidence": "plausible",
+     "name": "Temperature",
+     "unit": "\u00b0C",
+     "value": 30.81
+    },
+    {
+     "confidence": "plausible",
+     "name": "Connection status",
+     "unit": "",
+     "value": 0
+    }
+   ],
+   "flags": 0,
+   "header_crc_valid": true,
+   "hex": "55300497030242000005062b7d3bda08981462180000000000ecfade0edc0ede0ecb0e0000000001002158090c00ff05",
+   "length": 48,
+   "link": "downlink",
+   "offset_s": 0.8039936,
+   "packet_crc_valid": true,
+   "radio": {
+    "burst": 57,
+    "burst_first_sample": 36079872,
+    "carrier_offset_hz": 4907.584079909411,
+    "center_offset_hz": -1494140.625,
+    "channel_hz": 2466505859.375,
+    "cp_coherence": 0.9982634485276927,
+    "good_pilots": 287,
+    "header_rms": 0.05471198673630168,
+    "held_coherence": 0.9993682566873601,
+    "heldout_rms": 0.05385570976010929,
+    "modulation": "qam16",
+    "payload_byte": 9689,
+    "residual_ratio": 0.2085822669990835,
+    "rx_center_hz": 2468000000.0,
+    "symbol_origin": 2,
+    "telemetry_key": 0
+   },
+   "receiver": 2,
+   "receiver_name": "App",
+   "sender": 3,
+   "sender_name": "Flight controller",
+   "sequence": 66,
+   "summary": "43% \u00b7 15.23 V \u00b7 -1.30 A \u00b7 2266 of 5272 mAh \u00b7 30.8 \u00b0C",
+   "time_s": 1.8039936,
+   "visit": 1
+  },
+  {
+   "aircraft_id": 1,
+   "command_id": 2,
+   "command_label": "Home point",
+   "command_set": 9,
+   "device_time_s": 0.8740352,
+   "encryption_mode": 0,
+   "fields": [
+    {
+     "confidence": "plausible",
+     "name": "Home point set",
+     "unit": "",
+     "value": false
+    }
+   ],
+   "flags": 0,
+   "header_crc_valid": true,
+   "hex": "553a047003023e0000090200000000006a284100000000006a2841d4cb084646201c000008001700004002000000004000000000aaaabbbba210",
+   "length": 58,
+   "link": "downlink",
+   "offset_s": 0.8740352,
+   "packet_crc_valid": true,
+   "radio": {
+    "burst": 62,
+    "burst_first_sample": 37480704,
+    "carrier_offset_hz": 3731.40314717206,
+    "center_offset_hz": -1503906.25,
+    "channel_hz": 2466496093.75,
+    "cp_coherence": 0.99833476999719,
+    "good_pilots": 287,
+    "header_rms": 0.046358122803657004,
+    "held_coherence": 0.9993675572266889,
+    "heldout_rms": 0.04688352385802666,
+    "modulation": "qam16",
+    "payload_byte": 5500,
+    "residual_ratio": 0.18157910711365532,
+    "rx_center_hz": 2468000000.0,
+    "symbol_origin": 1,
+    "telemetry_key": 0
+   },
+   "receiver": 2,
+   "receiver_name": "App",
+   "sender": 3,
+   "sender_name": "Flight controller",
+   "sequence": 62,
+   "summary": "Home point not set",
+   "time_s": 1.8740352,
+   "visit": 1
+  },
+  {
+   "aircraft_id": 1,
+   "command_id": 81,
+   "command_label": "Flight controller battery status",
+   "command_set": 3,
+   "device_time_s": 3.826176,
+   "encryption_mode": 0,
+   "fields": [
+    {
+     "confidence": "verified",
+     "name": "Battery",
+     "unit": "%",
+     "value": 43
+    },
+    {
+     "confidence": "raw",
+     "name": "Status",
+     "unit": "",
+     "value": "0x00000000"
+    },
+    {
+     "confidence": "raw",
+     "name": "Useful time",
+     "unit": "s",
+     "value": 0
+    },
+    {
+     "confidence": "raw",
+     "name": "Go-home time",
+     "unit": "s",
+     "value": 0
+    },
+    {
+     "confidence": "raw",
+     "name": "Land time",
+     "unit": "s",
+     "value": 0
+    }
+   ],
+   "flags": 0,
+   "header_crc_valid": true,
+   "hex": "552b045803024500000351000000000000000000000000000000000000000000000000ad152b1e8a00a079",
+   "length": 43,
+   "link": "downlink",
+   "offset_s": 3.826176,
+   "packet_crc_valid": true,
+   "radio": {
+    "burst": 272,
+    "burst_first_sample": 96523520,
+    "carrier_offset_hz": 4906.143329995582,
+    "center_offset_hz": -1494140.625,
+    "channel_hz": 2466505859.375,
+    "cp_coherence": 0.9978301751522177,
+    "good_pilots": 287,
+    "header_rms": 0.048501955384041374,
+    "held_coherence": 0.9993909316713661,
+    "heldout_rms": 0.0498681673135951,
+    "modulation": "qam16",
+    "payload_byte": 6766,
+    "residual_ratio": 0.19313858151143887,
+    "rx_center_hz": 2468000000.0,
+    "symbol_origin": 2,
+    "telemetry_key": 0
+   },
+   "receiver": 2,
+   "receiver_name": "App",
+   "sender": 3,
+   "sender_name": "Flight controller",
+   "sequence": 69,
+   "summary": "Battery 43%",
+   "time_s": 4.826176,
+   "visit": 1
+  },
+  {
+   "aircraft_id": 1,
+   "command_id": 1,
+   "command_label": "GPS / attitude (OSD general)",
+   "command_set": 9,
+   "device_time_s": 19.9822848,
+   "encryption_mode": 0,
+   "fields": [
+    {
+     "confidence": "plausible",
+     "name": "Aircraft model",
+     "unit": "",
+     "value": "Phantom 4"
+    },
+    {
+     "confidence": "verified",
+     "name": "Product type",
+     "unit": "",
+     "value": "11 (P4)"
+    },
+    {
+     "confidence": "raw",
+     "name": "Flight-controller version byte",
+     "unit": "",
+     "value": 15
+    },
+    {
+     "confidence": "verified",
+     "name": "Latitude",
+     "unit": "\u00b0",
+     "value": 2.1391309299602743e-09
+    },
+    {
+     "confidence": "verified",
+     "name": "Longitude",
+     "unit": "\u00b0",
+     "value": -5.743571010319275e-10
+    },
+    {
+     "confidence": "plausible",
+     "name": "Height",
+     "unit": "m",
+     "value": 0.0
+    },
+    {
+     "confidence": "plausible",
+     "name": "Velocity x",
+     "unit": "m/s",
+     "value": 0.0
+    },
+    {
+     "confidence": "plausible",
+     "name": "Velocity y",
+     "unit": "m/s",
+     "value": 0.0
+    },
+    {
+     "confidence": "plausible",
+     "name": "Velocity z",
+     "unit": "m/s",
+     "value": 0.0
+    },
+    {
+     "confidence": "verified",
+     "name": "Pitch",
+     "unit": "\u00b0",
+     "value": 0.4
+    },
+    {
+     "confidence": "verified",
+     "name": "Roll",
+     "unit": "\u00b0",
+     "value": 0.3
+    },
+    {
+     "confidence": "verified",
+     "name": "Yaw",
+     "unit": "\u00b0",
+     "value": -11.4
+    },
+    {
+     "confidence": "raw",
+     "name": "Flight-controller state",
+     "unit": "",
+     "value": 6
+    },
+    {
+     "confidence": "plausible",
+     "name": "No RC signal",
+     "unit": "",
+     "value": false
+    },
+    {
+     "confidence": "raw",
+     "name": "Controller state flags",
+     "unit": "",
+     "value": "0x00812111"
+    },
+    {
+     "confidence": "plausible",
+     "name": "GPS satellites",
+     "unit": "",
+     "value": 0
+    },
+    {
+     "confidence": "plausible",
+     "name": "Go-home / landing reason",
+     "unit": "",
+     "value": 0
+    },
+    {
+     "confidence": "plausible",
+     "name": "Ultrasonic height",
+     "unit": "",
+     "value": 0
+    },
+    {
+     "confidence": "plausible",
+     "name": "Motor run time",
+     "unit": "",
+     "value": 0
+    },
+    {
+     "confidence": "plausible",
+     "name": "Motor start count",
+     "unit": "",
+     "value": 0
+    }
+   ],
+   "flags": 0,
+   "header_crc_valid": true,
+   "hex": "554204b003025303000901ba1283883f0ba6bd11d171bc6a86c43d0000000000000000040003008eff06001121810000000000da000000001e8a0f0b0000070067c9",
+   "length": 66,
+   "link": "downlink",
+   "offset_s": 19.9822848,
+   "packet_crc_valid": true,
+   "radio": {
+    "burst": 1426,
+    "burst_first_sample": 419645696,
+    "carrier_offset_hz": 4914.37784225728,
+    "center_offset_hz": -1494140.625,
+    "channel_hz": 2466505859.375,
+    "cp_coherence": 0.998307584877476,
+    "good_pilots": 287,
+    "header_rms": 0.05198867145987835,
+    "held_coherence": 0.9993766333617945,
+    "heldout_rms": 0.048348279787641744,
+    "modulation": "qam16",
+    "payload_byte": 29,
+    "residual_ratio": 0.18725208243531313,
+    "rx_center_hz": 2468000000.0,
+    "symbol_origin": 1,
+    "telemetry_key": 0
+   },
+   "receiver": 2,
+   "receiver_name": "App",
+   "sender": 3,
+   "sender_name": "Flight controller",
+   "sequence": 851,
+   "summary": "Phantom 4 \u00b7 No position \u00b7 0 sats \u00b7 pitch 0.4\u00b0 roll 0.3\u00b0 yaw -11.4\u00b0 \u00b7 height 0.0 m",
+   "time_s": 20.9822848,
+   "visit": 1
+  }
+ ]
+}

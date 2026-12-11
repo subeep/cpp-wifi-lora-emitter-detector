@@ -1,0 +1,35 @@
+Lightbridge offline qualification, 2026-12-07 08:29:12
+
+[PASS] parity: 50 MS/s synthetic: P4 + P4 Pro, 21 MHz apart
+    file: /tmp/claude-1000/-home-sudeep-Music-lb-decode/709034d9-ff17-4104-a790-a4f4eba16351/scratchpad/wide/c_far/2440000000.sc16
+    reference: 806
+    replay: 806
+    matched: 806
+    missing: 0
+    extra: 0
+    max_time_difference_ms: 0.0
+    field_differences: 0
+    unmapped: 0
+    studio_s: 8.45
+    worker_processing_s: 8.18
+    realtime_factor: 0.818
+    peak_mb: 770
+[PASS] yield: 50 MS/s synthetic two aircraft
+    continuous_packets_per_s: 80.6
+    continuous_realtime_factor: 0.819
+    visit_ms start_s visits observed_s packets pkt/obs_s vs_cont visits_w_pkts visits_w_osd rt_factor max_visit_ms
+         160     0.0      5       0.80      42      52.5   0.651             5            2     0.815          250
+         160    0.37      5       0.80      61     76.25   0.946             5            3     0.831          246
+         160    0.81      5       0.80      83    103.75   1.287             5            2     0.831          248
+         168     0.0      5       0.84      45     53.57   0.665             5            2      0.84          281
+         168    0.37      5       0.84      67     79.76    0.99             5            3      0.86          287
+         168    0.81      5       0.84      92    109.52   1.359             5            2     0.848          275
+         250     0.0      5       1.25      76      60.8   0.754             5            3     0.832          386
+         250    0.37      5       1.25     107      85.6   1.062             5            3     0.831          368
+         250    0.81      5       1.25     112      89.6   1.112             5            2     0.815          374
+         500     0.0      5       2.50     193      77.2   0.958             5            5     0.834          718
+         500    0.37      5       2.50     205      82.0   1.017             5            3     0.838          737
+         500    0.81      5       2.50     184      73.6   0.913             5            3     0.831          731
+        1000     0.0      5       5.00     422      84.4   1.047             5            5     0.812         1289
+        1000    0.37      5       5.00     392      78.4   0.973             5            3     0.818         1280
+        1000    0.81      5       5.00     391      78.2    0.97             5            5     0.827         1273

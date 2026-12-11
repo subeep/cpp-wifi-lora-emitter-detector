@@ -163,7 +163,9 @@ CaptureResult UsrpCapture::capture_detailed(double center_hz, double sample_rate
         stage = "receive";
 
         size_t recvd = 0;
-        size_t max_recv = streamer_->get_max_num_samps();
+        // UHD can gather multiple transport packets per recv(). Bound the
+        // batch to keep error handling responsive during wideband captures.
+        const size_t max_recv = streamer_->get_max_num_samps() * (actual_rate >= 48e6 ? 16 : 1);
         bool overflow = false;
         bool awaiting_resume_time = false;
         while (recvd < num_samps) {

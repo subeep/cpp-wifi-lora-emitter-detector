@@ -89,6 +89,7 @@ std::vector<Device> from_wifi(const std::vector<wifi_master::WifiMasterRow>& row
         d.observations_unit = "observations";
         d.first_seen = r.first_seen_ts;
         d.last_seen = r.last_seen_ts;
+        d.power_db = r.last_power_dbfs;
         if (r.last_channel_hz > 0) d.last_reception = Device::Reception{r.last_channel_hz, r.last_seen_ts};
         if (r.identity) {
             d.details.push_back({"SSID", ssid.empty() ? "(hidden)" : ssid});
@@ -193,6 +194,7 @@ std::vector<Device> from_lora(const std::vector<LoraDeviceRow>& rows) {
         // A downlink names the device but only an uplink shows it transmitting.
         if (r.last_uplink_freq_hz > 0)
             d.last_reception = Device::Reception{r.last_uplink_freq_hz, r.last_uplink_host_ns / 1000000000};
+        d.power_db = r.last_uplink_power_dbfs;
         d.details.push_back({"Uplinks / downlinks", number(r.uplinks) + " / " + number(r.downlinks)});
         d.details.push_back({"Last frame", r.last_type});
         d.details.push_back({"Integrity", "LoRa CRC valid; LoRaWAN MIC not verified (structural identifier)"});

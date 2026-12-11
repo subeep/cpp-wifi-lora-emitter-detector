@@ -58,6 +58,10 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(RfProfileSummary,context,phy,source,centre,sp
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(WifiEnrolmentInfo,policy,alias,note,role,imported,digital_review,observations,accepted,rejected,history_total,reference_version,seen_24,seen_5,last_source,last_rejection,history,profiles,archived_profiles)
 struct WifiEnrolment::State {
     WifiEnrolmentInfo info;
+    // Live display only. The enrolment file does not store receiver power.
+    int64_t power_host_ns = 0;
+    double power_channel_hz = 0;
+    std::optional<double> power_dbfs;
     bool corrupt=false;
     std::map<std::string,std::deque<Sample>> windows;
     json reference_versions=json::array();
@@ -161,7 +165,15 @@ void WifiEnrolment::associate(const std::string& source,const std::string& key){
 }
 EnrolmentHealth WifiEnrolment::health() const {std::lock_guard<std::mutex> l(mutex_);return {dropped_,rejected_sources_,jobs_.size()+(busy_?1:0),published_error_,published_command_};}
 void WifiEnrolment::publish(){
-    auto rows=master_.snapshot();for(auto& r:rows){auto it=states_.find(r.device_key);if(it!=states_.end())r.enrolment=std::make_shared<const WifiEnrolmentInfo>(it->second->info);}
+    auto rows = master_.snapshot();
+    for (auto& r : rows) {
+        const auto it = states_.find(r.device_key);
+        if (it == states_.end()) continue;
+        const auto& state = *it->second;
+        r.enrolment = std::make_shared<const WifiEnrolmentInfo>(state.info);
+        if (state.power_host_ns / 1'000'000'000 == r.last_seen_ts && state.power_channel_hz == r.last_channel_hz)
+            r.last_power_dbfs = state.power_dbfs;
+    }
     auto err=master_.storage_error();if(!error_.empty()){if(!err.empty())err+="; ";err+=error_;}
     std::lock_guard<std::mutex> l(mutex_);rows_=std::move(rows);published_error_=err;published_command_=command_result_;
 }
@@ -222,12 +234,19 @@ void WifiEnrolment::process(const EnrolmentBatch& batch){
         // BSSID identity and RF transmitter must agree for a beacon association.
         if(mac.beacon_identity&&mac.beacon_identity->bssid!=address)continue;
         auto it=states_.find(address);if(it!=states_.end()&&it->second->info.imported&&!backup(address))continue;
-        const int64_t ts=f.host_time_ns?*f.host_time_ns/1000000000LL:(c.host_before_ns?c.host_before_ns/1000000000LL:std::time(nullptr));
+        const int64_t host_ns = f.host_time_ns.value_or(c.host_before_ns);
+        const int64_t ts = host_ns > 0 ? host_ns / 1'000'000'000 : std::time(nullptr);
         std::string key=mac.beacon_identity?master_.record_identity(*mac.beacon_identity,c.channel_hz,ts,f.phy):master_.record_transmitter(address,c.channel_hz,ts,f.phy);
         if(key.empty())continue;
         associate(source_id(f),key);
         if(it==states_.end()){auto state=std::make_unique<State>();state->event(ts,"Discovered","New claimed transmitting interface",source_id(f));it=states_.emplace(key,std::move(state)).first;}
         auto& s=*it->second;auto& i=s.info;changed.insert(key);++i.observations;i.last_source=source_id(f);
+        const int64_t received_ns = host_ns > 0 ? host_ns : ts * 1'000'000'000;
+        if (received_ns >= s.power_host_ns) {
+            s.power_host_ns = received_ns;
+            s.power_channel_hz = c.channel_hz;
+            s.power_dbfs = std::isfinite(f.power_db) ? std::optional<double>(f.power_db) : std::nullopt;
+        }
         if(c.channel_hz>=2400e6&&c.channel_hz<2500e6)i.seen_24=std::max(i.seen_24,ts);
         if(c.channel_hz>=5000e6&&c.channel_hz<6000e6)i.seen_5=std::max(i.seen_5,ts);
         if(mac.beacon_identity){i.role="AP / network interface";const auto& b=*mac.beacon_identity;

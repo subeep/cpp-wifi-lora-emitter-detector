@@ -24,7 +24,9 @@ inline void connect(Followup& followup, const symbol_timing::Monitor& timing, dr
     followup.set_link_source([&timing] {
         std::vector<LinkSighting> out;
         for (const auto& r : timing.snapshot().history)
-            if (r.timing_group) out.push_back({r.center, steady_seconds(r.observed), r.timing_group});
+            // Lightbridge carries no DroneID: its links open a Lightbridge follow-up instead.
+            if (r.timing_group && std::string(r.timing_group) != "32.8kHz")
+                out.push_back({r.center, steady_seconds(r.observed), r.timing_group});
         return out;
     });
     followup.set_packet_source([&drones] {

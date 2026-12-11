@@ -18,6 +18,7 @@ int main() {
     wifi[0].device_key = "98:ba:5f:37:57:4a"; wifi[0].key_is_mac = true; wifi[0].last_channel_hz = 2452e6;
     wifi[0].identity = wifi::BeaconInfo{}; wifi[0].identity->ssid = "Upstairs"; wifi[0].identity->channel = 9;
     wifi[0].first_seen_ts = now - 100; wifi[0].last_seen_ts = now - 5; wifi[0].vendor = "Example";
+    wifi[0].last_power_dbfs = -42;
     wifi[1].device_key = "ce:11:22:33:44:55"; wifi[1].key_is_mac = true; wifi[1].last_channel_hz = 5180e6; wifi[1].last_seen_ts = now - 7200;
     wifi[2].device_key = "WIFI-FP-0001"; wifi[2].last_channel_hz = 2412e6;  // anonymous cluster: excluded
     wifi[3].device_key = "aa:bb:cc:00:00:01"; wifi[3].key_is_mac = true; wifi[3].last_channel_hz = 2412e6;
@@ -31,6 +32,7 @@ int main() {
     check(w[2].technology == Technology::Wifi5 && w[2].channel == "ch 44", "Wi-Fi: band from the advertised channel");
     check(w[2].last_reception && w[2].last_reception->center_hz == 2412e6,
           "Wi-Fi: activity uses the actual receive center rather than the advertised channel");
+    check(w[0].power_db == -42 && !w[1].power_db, "Wi-Fi: show measured power when available");
 
     // Bluetooth: one row per probable device (linked rotating addresses); Zigbee as reported.
     shortrange::Snapshot s;
@@ -75,11 +77,13 @@ int main() {
     lr.kind = "DevAddr"; lr.id = "26011BDA"; lr.frames = 2; lr.uplinks = 1; lr.downlinks = 1; lr.last_freq_hz = 868.1e6; lr.last_sf = 7;
     lr.first_seen_ts = now - 50; lr.last_seen_ts = now - 30;
     lr.last_uplink_freq_hz = 867.9e6; lr.last_uplink_host_ns = (now - 40) * 1000000000;
+    lr.last_uplink_power_dbfs = -73;
     const auto lo = devices::from_lora({lr});
     check(lo.size() == 1 && lo[0].identifier == "26011BDA" && lo[0].channel == "868.100 MHz SF7", "LoRaWAN: device fields");
-    check(lo[0].last_reception && lo[0].last_reception->center_hz == 867.9e6 && lo[0].last_reception->unix_s == now - 40,
+    check(lo[0].last_reception && lo[0].last_reception->center_hz == 867.9e6 && lo[0].last_reception->unix_s == now - 40 && lo[0].power_db == -73,
           "LoRaWAN: a newer downlink does not move or refresh the transmitter marker");
     lr.uplinks = 0; lr.last_uplink_host_ns = 0; lr.last_uplink_freq_hz = 0;
+    lr.last_uplink_power_dbfs.reset();
     check(!devices::from_lora({lr})[0].last_reception, "LoRaWAN: a downlink-only entry has no activity marker");
 
     // Filters.

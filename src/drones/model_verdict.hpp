@@ -311,6 +311,29 @@ inline Verdict verdict(const Detection& row) {
     // What narrowed (or did not narrow) the generation, for the detail line.
     std::string generation_note = gens.ruled_out.empty() ? "" : gens.ruled_out + ". ";
     if (!gens.likely.empty()) generation_note += "The link alone allows " + join(gens.names) + ". ";
+    // Lightbridge downlink telemetry: CRC-checked packets prove a Lightbridge aircraft; its OSD
+    // message names the model. A DroneID packet on the same row (not expected) decides instead.
+    if (row.lightbridge && !(row.packet && row.packet->readable)) {
+        const auto& a = *row.lightbridge;
+        v.link = "Lightbridge";
+        v.link_short = "LB";
+        if (a.model.rfind("Unknown product", 0) == 0 || (a.model.empty() && a.product_code > 0)) {
+            v.tier = Tier::Unknown;
+            v.model = "DJI, product code " + std::to_string(a.product_code) + " not in table";
+            v.basis = "Lightbridge downlink telemetry read, code not yet tied to a model";
+            return v;
+        }
+        v.tier = Tier::Confirmed;
+        if (!a.model.empty()) {
+            v.model = a.model;
+            v.basis = "Lightbridge downlink telemetry names the model (CRC-checked, self-reported)";
+        } else {
+            v.model = "DJI Lightbridge aircraft (model pending)";
+            v.basis = "Lightbridge downlink packets decoded (CRC-checked); the model message has not arrived yet";
+        }
+        v.detail = row.timing ? "The Lightbridge link timing seen in the same band fits" : "Decoded from the downlink; no link timing reading yet";
+        return v;
+    }
     if (row.packet && row.packet->readable && !row.packet->model.empty()) {
         v.tier = Tier::Confirmed;
         v.model = row.packet->model;

@@ -73,6 +73,7 @@ struct WifiMasterRow {
     int64_t first_seen_ts = 0;
     int64_t last_seen_ts = 0;
     double last_channel_hz = 0.0;
+    std::optional<double> last_power_dbfs;
     std::string last_phy;
     int reading_count = 0;
     WifiMasterReading latest;

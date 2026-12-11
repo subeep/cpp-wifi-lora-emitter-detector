@@ -117,9 +117,10 @@ inline float shade(const Span& s, double fade_s = 60) {
 }
 
 // Where a row was heard.
-enum class Kind { DroneId, RemoteId, Classifier, Link };  // most exact first
+enum class Kind { DroneId, Lightbridge, RemoteId, Classifier, Link };  // most exact first
 inline const char* kind_name(Kind k) {
-    return k == Kind::DroneId ? "DroneID" : k == Kind::RemoteId ? "Remote ID" : k == Kind::Classifier ? "classifier" : "link";
+    return k == Kind::DroneId ? "DroneID" : k == Kind::Lightbridge ? "Lightbridge downlink"
+           : k == Kind::RemoteId ? "Remote ID" : k == Kind::Classifier ? "classifier" : "link";
 }
 struct Mark {
     Kind kind{};
@@ -138,6 +139,10 @@ inline std::vector<Mark> marks(const dc::Detection& row, dc::Clock::time_point n
         const double hz = row.packet->frequency > 0 ? row.packet->frequency
                           : row.packet->channel_hz > 0 ? row.packet->channel_hz : row.packet_key.center;
         if (hz > 0) out.push_back({Kind::DroneId, hz, hz, age(row.packet->observed)});
+    }
+    if (row.lightbridge) {
+        const double hz = dc::lightbridge_hz(*row.lightbridge);
+        if (hz > 0) out.push_back({Kind::Lightbridge, hz, hz, age(row.lightbridge->last)});
     }
     std::vector<long long> seen;
     for (const auto& rid : row.remote_id) {

@@ -22,6 +22,29 @@ namespace rfmon::shortrange {
 namespace {
 
 constexpr double kOutRate = 4e6;      // both decoders run at 4 MSps
+// 50 MS/s needs a fractional final conversion. First reduce to 5 MS/s,
+// then perform the final channel filter on a virtual 20 MS/s grid (4/5).
+bool fractional(double rate) { return std::abs(rate - 50e6) < 1; }
+bool supported(double rate) {
+    const double ratio = rate / kOutRate;
+    return fractional(rate) || (std::isfinite(ratio) && ratio >= 2 && std::abs(ratio - std::round(ratio)) <= 1e-6);
+}
+
+std::vector<std::complex<float>> five_to_four(const std::vector<std::complex<float>>& x, const Fir& filter) {
+    std::vector<std::complex<float>> out(x.size() * 4 / 5);
+    const auto& h = filter.taps;
+    for (size_t k = 0; k < out.size(); ++k) {
+        const auto mid = 5 * k + h.size() / 2;
+        // Only every fourth input on this grid is nonzero. Remove FIR delay.
+        std::complex<float> sum{};
+        for (size_t j = mid % 4; j < h.size() && j <= mid; j += 4) {
+            const size_t i = (mid - j) / 4;
+            if (i < x.size()) sum += x[i] * h[j];
+        }
+        out[k] = 4.f * sum;
+    }
+    return out;
+}
 constexpr double kBleHalf = 1.0e6;    // occupied half-width used for coverage
 constexpr double kZigbeeHalf = 1.25e6;
 constexpr int kNice = 10;             // below the Wi-Fi processing lane (5)
@@ -123,8 +146,7 @@ struct ChannelResult {
 
 std::vector<Monitor::Target> Monitor::targets(double center, double rate) {
     std::vector<Target> out;
-    const double ratio = rate / kOutRate;
-    if (!std::isfinite(ratio) || ratio < 2 || std::abs(ratio - std::round(ratio)) > 1e-6) return out;
+    if (!supported(rate)) return out;
     const double usable = 0.44 * rate;  // the Wi-Fi path's usable half-width (8.8 MHz at 20 MSps)
     for (int c : {37, 38, 39}) {
         const double f = ble::adv_channel_frequency(c);
@@ -168,8 +190,7 @@ void Monitor::observe(const std::vector<std::complex<float>>& iq, const wifi_sec
             std::lock_guard<std::mutex> lock(mutex_);
             ++state_.offered;
             if (iq.empty() || !std::isfinite(r.sample_rate_hz) || r.sample_rate_hz <= 0) { ++state_.unsupported; return; }
-            const double ratio = r.sample_rate_hz / kOutRate;
-            if (ratio < 2 || std::abs(ratio - std::round(ratio)) > 1e-6) { ++state_.unsupported; return; }
+            if (!supported(r.sample_rate_hz)) { ++state_.unsupported; return; }
             if (targets(center, r.sample_rate_hz).empty()) { ++state_.outside_band; return; }
             const size_t bytes = iq.size() * sizeof(iq[0]);
             if (pending_.size() >= limits_.queued_captures || pending_bytes_ + bytes > limits_.queued_bytes) {
@@ -233,9 +254,12 @@ void Monitor::process(const std::complex<float>* iq, size_t n, double rate, doub
     const auto started = Clock::now();
     const auto tg = targets(center, rate);
     if (tg.empty()) return;
-    const size_t decim = size_t(std::llround(rate / kOutRate));
-    const Fir ble1 = design_fir(rate, 0.75e6, kOutRate - 0.75e6, decim), ble2 = design_fir(kOutRate, 0.75e6, 1.25e6, 1);
-    const Fir zb1 = design_fir(rate, 1.2e6, kOutRate - 1.2e6, decim), zb2 = design_fir(kOutRate, 1.2e6, 1.8e6, 1);
+    const bool rational = fractional(rate);
+    const double intermediate = rational ? 5e6 : kOutRate;
+    const double grid = rational ? 20e6 : kOutRate;
+    const size_t decim = size_t(std::llround(rate / intermediate));
+    const Fir ble1 = design_fir(rate, 0.75e6, intermediate - 0.75e6, decim), ble2 = design_fir(grid, 0.75e6, 1.25e6, 1);
+    const Fir zb1 = design_fir(rate, 1.2e6, intermediate - 1.2e6, decim), zb2 = design_fir(grid, 1.2e6, 1.8e6, 1);
     std::vector<std::future<ChannelResult>> work;
     for (const auto& t : tg)
         work.push_back(std::async(std::launch::async, [&, t] {
@@ -243,7 +267,7 @@ void Monitor::process(const std::complex<float>* iq, size_t n, double rate, doub
             const auto& f1 = t.ble ? ble1 : zb1;
             const auto& f2 = t.ble ? ble2 : zb2;
             const auto stage1 = ddc(iq, n, rate, t.frequency_hz - center, f1);
-            const auto full = ddc(stage1.data(), stage1.size(), kOutRate, 0, f2);
+            const auto full = rational ? five_to_four(stage1, f2) : ddc(stage1.data(), stage1.size(), kOutRate, 0, f2);
             // Demodulate only where the channel rises above its own noise
             // floor; quiet stretches cannot hold a decodable packet. The gate
             // measures the narrow channel: the wide first stage passes about

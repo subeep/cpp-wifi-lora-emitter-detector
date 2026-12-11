@@ -17,8 +17,6 @@ float median(float* values, std::size_t count) {
 }
 }
 
-bool supported_rate(double rate) { return rate >= 20e6 && rate <= 25e6; }
-
 std::size_t block_start(std::size_t total, std::size_t index, std::size_t count) {
     return count <= 1 ? 0 : index * (total - block_size) / (count - 1);
 }

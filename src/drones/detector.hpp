@@ -52,10 +52,10 @@ struct Snapshot {
     std::map<std::string, BroadcastTrack> tracks; // per validated serial, bounded by kMaxTracks
 };
 constexpr size_t kMaxTracks=64;
-// Native backend input queue. One coordinated visit arrives as several consecutive <=160 ms
-// chunks in a tight loop; a one-chunk queue dropped all but the first. These bounds hold about
-// two 0.5 s visits at 20 MSps (192 MB of IQ at most) and refuse the rest, counted.
-constexpr size_t kNativeQueueChunks=8, kNativeQueueSamples=24000000;
+// At 50 MS/s a 1.008 s follow-up (7 messages) plus three 168 ms
+// visits (6 messages) totals 75.6M samples. Bound queued FC32 IQ to
+// 640 MB, excluding the in-flight message and upstream capture buffers.
+constexpr size_t kNativeQueueChunks=16, kNativeQueueSamples=80000000;
 class Detector {
 public:
     Detector() = default;

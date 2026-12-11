@@ -282,6 +282,63 @@ static void grid() {
     require(lb_grid && std::abs(lb_grid->spacing_hz - 10937.5) < 1e-6, "Lightbridge grid not on 10.9375 kHz");
 }
 
+// One full radio visit. Exercise the asynchronous handoff, not only the
+// underlying FFT. Optionally replay complete visits from a recorded CF32 file.
+static void wideband(const fs::path& file = {}) {
+    constexpr size_t samples = 3600000;
+    std::vector<Sample> iq(samples);
+    std::ifstream data;
+    double center = 2444e6;
+    if (!file.empty()) {
+        auto metadata = file;
+        metadata.replace_extension(".json");
+        std::ifstream input(metadata);
+        const auto info = nlohmann::json::parse(input);
+        require(info.at("sample_rate_hz") == 50000000 && info.at("format") == "complex_float32_interleaved",
+                "expected native 50 MS/s CF32 recording");
+        center = info.at("center_freq_hz");
+        data.open(file, std::ios::binary);
+        require(data.good(), "missing recording");
+    } else {
+        std::mt19937 random(83);
+        std::normal_distribution<float> noise;
+        for (auto& v : iq) v = {noise(random), noise(random)};
+    }
+    require(!supported_rate(48e6) && !supported_rate(56e6) &&
+            !supported_rate(std::numeric_limits<double>::quiet_NaN()), "untested rates must not pass");
+    rfmon::wifi_security::CaptureRecord c;
+    c.samples_received = samples;
+    c.sample_rate_hz = 50e6;
+    c.capture_center_hz = center;
+    c.run_id = "native-50";
+    size_t visits = 0;
+    while (visits < 10) {
+        if (!file.empty() && !data.read(reinterpret_cast<char*>(iq.data()), samples * sizeof(Sample))) break;
+        Monitor worker;
+        worker.start();
+        c.capture_seq = ++visits;
+        auto gap = c;
+        gap.overflows.push_back({100, {}});
+        worker.observe(iq, gap);
+        auto short_record = c;
+        --short_record.samples_received;
+        worker.observe(iq, short_record);
+        worker.observe(iq, c);
+        worker.stop();
+        const auto s = worker.snapshot();
+        require(s.completed == 1 && s.invalid == 2 && s.history.size() == 1, "50 MS/s capture accounting");
+        const auto& r = s.history.front();
+        require(r.rate == 50e6 && r.blocks == max_blocks && r.capture_samples == samples &&
+                r.capture_seq == visits && r.center == center, "50 MS/s provenance");
+        if (file.empty()) require(!r.timing_group && !r.link_clock, "noise produced a link");
+        std::cout << "50 MS/s visit " << visits << " blocks=" << r.blocks << " group="
+                  << (r.timing_group ? r.timing_group : "none") << " clock=" << bool(r.link_clock)
+                  << " processing_ms=" << r.processing_ms << '\n';
+        if (file.empty()) break;
+    }
+    require(visits > 0, "no complete wideband visit");
+}
+
 static void monitor() {
     Monitor worker;
     worker.start();
@@ -315,7 +372,9 @@ static void monitor() {
 }
 
 int main(int argc, char** argv) try {
+    if (argc == 3 && std::string(argv[1]) == "--replay-50") { wideband(argv[2]); return 0; }
     if (argc == 2) return parity(argv[1]);
+    wideband();
     synthetic();
     grid();
     monitor();

@@ -11,6 +11,7 @@
 #include "drones/symbol_timing_monitor.hpp"
 #ifdef RFMON_ENABLE_DJI_DRONEID
 #include "drones/droneid_followup_wiring.hpp"
+#include "drones/lightbridge_followup_wiring.hpp"
 #endif
 // rf_monitor_gui - live B210 LoRa/Wi-Fi(2.4/5GHz) emitter monitor, ImGui UI.
 //
@@ -47,6 +48,7 @@
 #include "lora_gui.hpp"
 #include "registry.hpp"
 #include "scanner.hpp"
+#include "four_band_schedule.hpp"
 #include "wifi_master.hpp"
 #include "wifi_gui.hpp"
 #include "security_gui.hpp"
@@ -257,7 +259,7 @@ int main() {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 0);
 
-    GLFWwindow* window = glfwCreateWindow(1280, 800, "RF Monitor", nullptr, nullptr);
+    GLFWwindow* window = glfwCreateWindow(1280, 800, std::getenv("RFMON_GUI_TEST_LOG") ? "RF Monitor - Live Test" : "RF Monitor", nullptr, nullptr);
     if (window == nullptr) {
         std::fprintf(stderr, "Failed to create GLFW window\n");
         glfwTerminate();
@@ -315,6 +317,16 @@ int main() {
     // before the scanner so it outlives it.
     rfmon::droneid_followup::Followup droneid_followup;
     rfmon::droneid_followup::connect(droneid_followup, symbol_timing, drones);
+    // Lightbridge downlink telemetry (worker process) and its follow-up visits; both outlive the scanner.
+    rfmon::lightbridge::Config lightbridge_config;
+#ifdef RFMON_LIGHTBRIDGE_WORKER
+    lightbridge_config.worker = RFMON_LIGHTBRIDGE_WORKER;
+    lightbridge_config.maps = RFMON_LIGHTBRIDGE_MAPS;
+    lightbridge_config.manifest = RFMON_LIGHTBRIDGE_MANIFEST;
+#endif
+    rfmon::lightbridge::Monitor lightbridge_monitor(lightbridge_config);
+    rfmon::lightbridge_followup::Followup lightbridge_followup;
+    rfmon::lightbridge_followup::connect(lightbridge_followup, symbol_timing, lightbridge_monitor);
     // Universal classifier package (plan stage D): type, and models inside the measured family.
     // Chosen in the Drones page's Diagnostics tab; v6 by default (25 Nov: the first package that
     // types the user's X310 Phantom 4, via the Lightbridge symbol lag; v3-v5 stay in the picker).
@@ -343,9 +355,10 @@ int main() {
         return state;
     };
     Scanner scanner(data_root.string(), [&](const auto& iq, const auto& record) {
-                        drones.observe(iq, record); model_inference.observe(iq, record); shortrange_monitor.observe(iq, record); symbol_timing.observe(iq, record); },
+                        drones.observe(iq, record); lightbridge_monitor.observe(iq, record); model_inference.observe(iq, record); shortrange_monitor.observe(iq, record); symbol_timing.observe(iq, record); },
                     [&](const auto& frame) { drones.remote_id.submit(frame); });
     scanner.set_droneid_followup(&droneid_followup);
+    scanner.set_lightbridge_followup(&lightbridge_followup);
     coordinated::PanelState coordinated_panel;
     rfmon::drones_page::State drones_page_state;
     // Training recorder: captures DroneID names, saved with that model as the label. While it
@@ -362,6 +375,9 @@ int main() {
     Scanner scanner(data_root.string(), [&](const auto& iq, const auto& record) { model_inference.observe(iq, record); shortrange_monitor.observe(iq, record); symbol_timing.observe(iq, record); });
 #endif
     bool scanner_started = false;
+    const bool live_log = std::getenv("RFMON_GUI_TEST_LOG") != nullptr;
+    bool test_connect = live_log && std::getenv("RFMON_GUI_TEST_CONNECT") != nullptr;
+    double next_log = 0, last_visit_end = -1;
     // Wi-Fi security monitor recording (opt-in). Applied on the next
     // Connect/Reconnect, because the monitor is configured before start().
     bool record_wifi_security = false;
@@ -376,10 +392,12 @@ int main() {
     float threshold_db = float(DEFAULT_DETECTION_THRESHOLD_DB);
     bool agc = false;
     float gain_db = float(DEFAULT_GAIN_DB);
-    bool custom_wifi_rate = false;
-    double wifi_rate_msps = WIFI_2G4_SAMPLE_RATE_HZ / 1e6;
+    int wifi_rate_msps = int(coord::gui_default_rate / 1e6);
+    scanner.set_wifi_sample_rate(coord::gui_default_rate);
+    scanner.set_active_band(BAND_COORDINATED);
 
     gui::State ui;
+    if (test_connect) ui.page = gui::Page::Settings;
     gui::rf::State rf_workspace;
     gui::rf::Tool rf_tool = gui::rf::Tool::WifiPackets;
     std::string rf_tool_key;
@@ -395,6 +413,7 @@ int main() {
     // is started (Start detection, or a mode chosen in Monitoring setup). It can be turned off
     // in the Drones page's Diagnostics tab.
     drones.start_unified();
+    lightbridge_monitor.start();  // no-op when the worker is not built
 #endif
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
@@ -468,6 +487,33 @@ int main() {
             }
             last_snapshot=ImGui::GetTime();
         }
+        if (live_log && ImGui::GetTime() >= next_log) {
+            next_log = ImGui::GetTime() + 1;
+            const auto cs = scanner.coordinated_status();
+            for (const auto& v : scanner.coordinated_visits()) {
+                if (v.in_progress || v.end_s <= last_visit_end) continue;
+                last_visit_end = v.end_s;
+                std::fprintf(stderr,"VISIT %llu %llu %.3f %.3f %.6f %.6f %d %d\n",
+                    (unsigned long long)v.cycle,(unsigned long long)v.visit_seq,v.center_hz/1e6,
+                    v.rate_hz/1e6,v.acquired_s,v.end_s-v.start_s,int(v.valid),int(v.analysed));
+            }
+            std::fprintf(stderr,"LIVE %.1f %s connected=%d cycles=%llu cycle_s=%.3f overflows=%llu empty=%llu wifi_rows=%zu lora_rows=%zu ble=%llu zigbee=%llu busy=%llu rf=%zu",
+                ImGui::GetTime(),active_band.c_str(),int(status.connected),(unsigned long long)cs.cycle,cs.last_cycle_s,
+                (unsigned long long)cs.overflows,(unsigned long long)cs.empty_captures,wifi_rows.size(),lora_rows.size(),
+                (unsigned long long)short_range.ble_packets,(unsigned long long)short_range.zigbee_frames,
+                (unsigned long long)short_range.dropped_busy,rf_observations.size());
+#ifdef RFMON_ENABLE_DJI_DRONEID
+            const auto n = drones.native.snapshot();
+            std::fprintf(stderr," native_samples=%llu drops=%llu errors=%llu o4_windows=%llu candidates=%llu packets=%llu",
+                (unsigned long long)n.samples,(unsigned long long)n.dropped,(unsigned long long)n.analysis_errors,
+                (unsigned long long)n.o4_windows,(unsigned long long)n.o4_candidates,(unsigned long long)n.native_packet_count);
+            std::fprintf(stderr," queue_depth=%zu oldest_ms=%.1f latency_ms=%.1f full_chunks=%llu busy_chunks=%llu invalid_chunks=%llu displaced_chunks=%llu",
+                n.queue_depth,n.oldest_queue_ms,n.end_to_end_ms,(unsigned long long)n.dropped_full,
+                (unsigned long long)n.dropped_busy,(unsigned long long)n.dropped_invalid,(unsigned long long)n.displaced_chunks);
+#endif
+            std::fprintf(stderr," error=%s\n",status.error.c_str());
+            std::fflush(stderr);
+        }
         const auto security=scanner.wifi_security_snapshot();
         const auto security_queue=scanner.wifi_security_queue_stats();
         const auto run=scanner.wifi_security_run_id();
@@ -494,14 +540,28 @@ int main() {
                 selected_device = devices[i].second;
             }
         }
-        ImGui::SameLine();
         bool is_connected_to_selected = scanner_started && scanner.device_type() == selected_device;
-        const std::optional<double> staged_wifi_rate = custom_wifi_rate
-            ? std::optional<double>(wifi_rate_msps * 1e6) : std::nullopt;
+        ImGui::TextUnformatted("Coordinated and Wi-Fi receive rate");
+        ImGui::RadioButton("50 MS/s (default)", &wifi_rate_msps, 50);
+        ImGui::SameLine();
+        ImGui::RadioButton("20 MS/s", &wifi_rate_msps, 20);
+        const double staged_wifi_rate = wifi_rate_msps * 1e6;
+        ImGui::TextWrapped("Apply with Connect / Reconnect. Changing rate resets schedule edits. "
+                           "50 MS/s requires USB 3 or 10 GbE. LoRa stays at 5 MS/s in coordinated mode.");
+        if (scanner_started && staged_wifi_rate != scanner.wifi_sample_rate())
+            gui::note("Pending rate change. Reconnect to apply.", true);
         ImGui::BeginDisabled(!Scanner::valid_wifi_sample_rate(staged_wifi_rate));
-        if (ImGui::Button(scanner_started ? "Reconnect" : "Connect")) {
+        if (ImGui::Button(scanner_started ? "Reconnect" : "Connect") || test_connect) {
+            test_connect = false;
             if (scanner_started) scanner.stop();
             scanner_started = false;
+            if (scanner.wifi_sample_rate() != staged_wifi_rate) {
+                scanner.set_coordinated_schedule(std::nullopt);
+#ifdef RFMON_ENABLE_DJI_DRONEID
+                coordinated_panel.editor_loaded = false;
+                coordinated_panel.editor_message.clear();
+#endif
+            }
             scanner.set_device_type(selected_device);
             if (!scanner.set_wifi_sample_rate(staged_wifi_rate)) {
                 ImGui::EndDisabled();
@@ -595,27 +655,6 @@ int main() {
                                   "channel's air is sampled. Other channels are not heard at all meanwhile.");
         }
 
-        // Sample rates are staged until Connect/Reconnect, so the ordered
-        // Wi-Fi lane is rebuilt with the matching IQ memory budget.
-        ImGui::Spacing();
-        const double default_wifi_rate = std::min(WIFI_2G4_SAMPLE_RATE_HZ, profile.max_sample_rate_hz);
-        if (!custom_wifi_rate) wifi_rate_msps = default_wifi_rate / 1e6;
-        ImGui::Checkbox("Custom Wi-Fi sample rate", &custom_wifi_rate);
-        ImGui::SameLine();
-        ImGui::BeginDisabled(!custom_wifi_rate);
-        ImGui::SetNextItemWidth(160.0f);
-        ImGui::InputDouble("Sample rate (MSps)", &wifi_rate_msps, 1.0, 10.0, "%.6f");
-        ImGui::EndDisabled();
-        const std::optional<double> edited_wifi_rate = custom_wifi_rate
-            ? std::optional<double>(wifi_rate_msps * 1e6) : std::nullopt;
-        if (!Scanner::valid_wifi_sample_rate(edited_wifi_rate))
-            ImGui::TextColored(ImVec4(0.95f, 0.4f, 0.3f, 1), "Enter a finite sample rate from 1 to 200 MSps.");
-        ImGui::TextWrapped("Wi-Fi IQ output rate for both bands. Applies on Connect / Reconnect. "
-                           "Default %.3f MSps; UHD may select a nearby supported rate. LoRa uses its existing rates.",
-                           default_wifi_rate / 1e6);
-        ImGui::TextDisabled("Decoder support depends on actual rate (legacy Wi-Fi OFDM: 20-64 MSps).");
-        if (scanner_started && edited_wifi_rate != scanner.wifi_sample_rate())
-            ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.2f, 1), "Sample rate change pending Reconnect");
         if (scanner_started && status.wifi_requested_rate_hz > 0) {
             if (status.wifi_actual_rate_hz)
                 ImGui::Text("Latest Wi-Fi capture: requested %.6f MSps | actual %.6f MSps",
@@ -956,7 +995,8 @@ int main() {
                         drone_offset_log.packet(added->first, added->second);
 #endif
 #ifdef RFMON_ENABLE_DJI_DRONEID
-                drone_rows = detections(drone_evidence, now, remote_id_sightings(drones.remote_id.snapshot(), now));
+                drone_rows = detections(drone_evidence, now, remote_id_sightings(drones.remote_id.snapshot(), now),
+                                        lightbridge_monitor.aircraft());
 #else
                 drone_rows = detections(drone_evidence, now);
 #endif
@@ -976,6 +1016,9 @@ int main() {
             } else {
                 drone_rows.clear();
                 drone_evidence = Store{};
+#ifdef RFMON_ENABLE_DJI_DRONEID
+                lightbridge_monitor.clear();
+#endif
             }
             drone_log.record(drone_rows);
             drone_track_log.record(drone_tracks.update(drone_rows, now));
@@ -1192,6 +1235,12 @@ int main() {
                 in.classifier_only_rows=&classifier_only_rows; in.select_offline=ui.drones_offline;
                 const auto timing=symbol_timing.snapshot();
                 char line[256];
+                if (!timing.history.empty()) {
+                    const auto& last = timing.history.front();
+                    std::snprintf(line,sizeof line,"Timing completed %llu | latest %.3f MS/s | %zu blocks | %.1f ms processing",
+                        (unsigned long long)timing.completed, last.rate/1e6, last.blocks, last.processing_ms);
+                    in.diagnostics.push_back(line);
+                }
                 std::snprintf(line,sizeof line,"Link timing drops: full %llu | busy %llu | invalid %llu | unavailable %llu",
                     (unsigned long long)timing.full,(unsigned long long)timing.contention,
                     (unsigned long long)timing.invalid,(unsigned long long)timing.unavailable);
@@ -1209,6 +1258,23 @@ int main() {
                         band,b.last_outcome.c_str(),(unsigned long long)b.visits,(unsigned long long)b.packets);
                     in.diagnostics.push_back(line);
                 }
+                {
+                    const auto lb=lightbridge_monitor.stats();
+                    if(lb.built){
+                        std::snprintf(line,sizeof line,"Lightbridge downlink: %s | visits decoded %llu, skipped busy %llu, too long %llu, other band/rate %llu | packets %llu | %.0f ms last visit",
+                            lb.status.c_str(),(unsigned long long)lb.visits_decoded,(unsigned long long)lb.skipped_busy,
+                            (unsigned long long)lb.skipped_long,(unsigned long long)(lb.skipped_band+lb.skipped_rate),
+                            (unsigned long long)lb.packets,lb.last_visit_ms);
+                        in.diagnostics.push_back(line);
+                        if(!lb.maps.empty())in.diagnostics.push_back("Lightbridge maps: "+lb.maps);
+                        const auto f=lightbridge_followup.status();
+                        std::snprintf(line,sizeof line,"Lightbridge follow-up: %zu target(s)%s | %llu extra visits | %llu link-only searches gave up",
+                            f.targets.size(),f.focus_hz>0?" (following one)":"",(unsigned long long)f.visits,(unsigned long long)f.gave_up);
+                        in.diagnostics.push_back(line);
+                        if(lb.running&&!lb.ready)in.problems.push_back(lb.status);
+                    }
+                }
+                in.lightbridge_following_hz=lightbridge_followup.focus_hz();
                 if(drone_log.failed())in.problems.push_back("Could not write the drone detection log.");
                 if(drone_track_log.failed())in.problems.push_back("Could not write the drone track log.");
                 if(drone_offset_log.failed())in.problems.push_back("Could not write the carrier offset log.");
@@ -1222,6 +1288,10 @@ int main() {
                     recorder_owns_retention=true;
                 };
                 act.stop_recording=[&]{labelled_recorder.stop();};
+                if(lightbridge_monitor.built()){
+                    act.follow_lightbridge=[&](double hz){lightbridge_followup.focus(hz,Scanner::now_steady_s());};
+                    act.stop_following_lightbridge=[&]{lightbridge_followup.clear_focus();};
+                }
                 in.recorder=&labelled_recorder; in.recorder_default_dir=recorder_default_dir;
                 act.reload_classifier=[&]{
                     if(!model_inference.snapshot().enabled)return;   // used when the classifier next starts

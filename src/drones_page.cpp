@@ -1,5 +1,6 @@
 #ifdef RFMON_ENABLE_DJI_DRONEID
 #include "drones_page.hpp"
+#include "drones/symbol_timing.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -28,6 +29,7 @@ std::vector<std::string> evidence_kinds(const Detection& row) {
     std::vector<std::string> out;
     if (row.timing) out.push_back("Link");
     if (row.packet) out.push_back("DroneID");
+    if (row.lightbridge) out.push_back("Lightbridge");
     if (!row.remote_id.empty()) out.push_back("Remote ID");
     if (row.classifier_hint || (row.universal && (row.universal->accepted || row.universal->classifier_only)))
         out.push_back("Classifier");
@@ -125,8 +127,9 @@ std::string model_rules_out(const Detection& packet_row, const Detection& link_r
            "); this link shows " + dc::group_words(link_row.group);
 }
 bool lightbridge_link_only(const Detection& row) {
-    return row.timing && row.group == "32.8kHz" && !row.packet && row.remote_id.empty();
+    return row.timing && row.group == "32.8kHz" && !row.packet && !row.lightbridge && row.remote_id.empty();
 }
+double lightbridge_row_hz(const Detection& row) { return row.lightbridge ? dc::lightbridge_hz(*row.lightbridge) : 0; }
 }  // namespace
 
 Grouping group_rows(const std::vector<const Detection*>& rows) {
@@ -172,6 +175,25 @@ Grouping group_rows(const std::vector<const Detection*>& rows) {
             // The crystals: clearly different overrides the rules below; a fit adds to them.
             const auto crystal = dc::crystal_match(a, c);
             if (crystal.kind == dc::CrystalMatch::Different) { relate(i, j, Strength::Different, crystal.reason); continue; }
+            // Lightbridge downlink: the decoder already separates aircraft by channel, telemetry
+            // key and session, so two decoded rows are two aircraft. A Lightbridge link heard in
+            // the band (and captures) where an aircraft's packets were decoded is that aircraft.
+            if (a.lightbridge && c.lightbridge) {
+                relate(i, j, Strength::Different, "two Lightbridge aircraft told apart by their downlink (channel, key or session)");
+                continue;
+            }
+            if (const auto [lb, link] = a.lightbridge ? std::pair{&a, &c} : std::pair{&c, &a};
+                lb->lightbridge && lightbridge_link_only(*link)) {
+                const double hz = lightbridge_row_hz(*lb);
+                const double dt = seconds(lb->lightbridge->last, link->timing->observed);
+                if (hz >= link->link_low_hz - dc::link_join_hz && hz <= link->link_high_hz + dc::link_join_hz &&
+                    dt <= std::chrono::duration<double>(dc::lifetime).count()) {
+                    std::snprintf(b, sizeof b, "Lightbridge link timing where this aircraft's downlink (%.1f MHz) was decoded, "
+                                  "%.0f s apart", hz / 1e6, dt);
+                    relate(i, j, Strength::Likely, b);
+                    continue;
+                }
+            }
             // DroneID on the same channel at nearly the same time.
             if (a.packet && c.packet && std::abs(packet_hz(a) - packet_hz(c)) <= 1e6) {
                 const double dt = seconds(a.packet->observed, c.packet->observed);
@@ -294,6 +316,7 @@ std::string bands_text(const std::vector<const Detection*>& rows) {
     std::set<int> bands;  // MHz of the band names below, sorted
     for (const auto* row : rows) {
         double hz = row->timing ? (row->link_low_hz + row->link_high_hz) / 2 : 0;
+        if (row->lightbridge) hz = lightbridge_row_hz(*row);
         if (row->packet) hz = packet_hz(*row);
         if (!(hz > 0) && !row->remote_id.empty()) hz = row->remote_id.front().frequency;
         if (!(hz > 0)) {
@@ -339,7 +362,7 @@ std::string row_name(const Detection& row, const Detection* lead, const Grouping
     if (!lead || lead == &row) return dc::model_and_link(own);
     const auto best = dc::verdict(*lead);
     if (int(best.tier) >= int(own.tier)) return dc::model_and_link(own);
-    const char* what = row.packet ? "DroneID" : row.timing ? "link" : !row.remote_id.empty() ? "Remote ID" : "row";
+    const char* what = row.packet ? "DroneID" : row.lightbridge ? "Lightbridge" : row.timing ? "link" : !row.remote_id.empty() ? "Remote ID" : "row";
     const auto d = g.drone.find(row.id);
     return dc::model_and_link(best) + " (" + what + (d == g.drone.end() ? "" : " of D" + std::to_string(d->second)) + ")";
 }
@@ -392,7 +415,8 @@ ImVec4 tier_colour(dc::Tier t) {
 }
 const char* tier_help(dc::Tier t) {
     switch (t) {
-        case dc::Tier::Confirmed: return "A readable DJI DroneID packet names the model. Self-reported by the aircraft, not authenticated.";
+        case dc::Tier::Confirmed: return "A readable DJI DroneID packet, or CRC-checked Lightbridge downlink telemetry, names the model.\n"
+                                         "Self-reported by the aircraft, not authenticated.";
         case dc::Tier::Likely: return "DroneID is present but encrypted. Only models seen to encrypt it, whose link shows this timing group, remain.";
         case dc::Tier::Family: return "Only the video link was measured. Its timing group gives the family and the models measured in it.";
         case dc::Tier::Reported: return "Only a Remote ID broadcast: an ID and aircraft type, no model.";
@@ -415,6 +439,8 @@ bool badge(const char* text, ImVec4 colour, float fill = .16f) {
     dl->AddRectFilled(p, {p.x + size.x, p.y + size.y}, ImGui::GetColorU32(bg), 4);
     dl->AddRect(p, {p.x + size.x, p.y + size.y}, ImGui::GetColorU32(edge), 4);
     dl->AddText({p.x + pad.x, p.y + pad.y}, ImGui::GetColorU32(colour), text);
+    // Draw-list text bypasses ImGui's normal log capture.
+    ImGui::LogText(" %s ", text);
     return ImGui::IsItemHovered();
 }
 void tier_badge(dc::Tier t) {
@@ -462,7 +488,9 @@ std::string join(const std::vector<std::string>& v, const char* sep) {
 }
 std::string centre_text(const Detection& row) {
     char b[64] = "";
-    if (row.timing) {
+    if (row.lightbridge && dc::lightbridge_hz(*row.lightbridge) > 0) {
+        std::snprintf(b, sizeof b, "%.1f MHz", dc::lightbridge_hz(*row.lightbridge) / 1e6);
+    } else if (row.timing) {
         if (row.link_low_hz == row.link_high_hz) std::snprintf(b, sizeof b, "%.1f MHz", row.link_low_hz / 1e6);
         else std::snprintf(b, sizeof b, "%.1f-%.1f MHz", row.link_low_hz / 1e6, row.link_high_hz / 1e6);
     } else if (row.universal && row.universal->classifier_only) {
@@ -475,6 +503,7 @@ std::string centre_text(const Detection& row) {
     return b;
 }
 double centre_hz(const Detection& row) {
+    if (row.lightbridge && dc::lightbridge_hz(*row.lightbridge) > 0) return dc::lightbridge_hz(*row.lightbridge);
     if (row.timing || (row.universal && row.universal->classifier_only)) return row.link_low_hz;
     if (row.packet) return row.packet->frequency;
     if (!row.remote_id.empty()) return row.remote_id.front().frequency;
@@ -482,11 +511,17 @@ double centre_hz(const Detection& row) {
 }
 std::string identity_line(const Detection& row) {
     if (row.packet && row.packet->readable && !row.packet->serial.empty()) return "Serial " + row.packet->serial;
+    if (row.lightbridge && !row.packet) {
+        const auto& a = *row.lightbridge;
+        return (a.session.empty() ? std::string("Session pending") : "Session " + a.session.substr(0, 12)) + " · " +
+               lightbridge::key_text(a.key);
+    }
     if (!row.remote_id.empty() && !row.remote_id.front().reported_id.empty()) return "ID " + row.remote_id.front().reported_id;
     return dc::display_identity(row);
 }
 std::string identity_note(const Detection& row) {
     if (row.packet && row.packet->readable && !row.packet->serial.empty()) return "self-reported";
+    if (row.lightbridge && !row.packet) return "Lightbridge downlink, no serial on air";
     if (!row.remote_id.empty() && !row.remote_id.front().reported_id.empty()) return "Remote ID, self-reported";
     return "";
 }
@@ -534,25 +569,41 @@ void draw_status(coordinated::PanelState& cp, Scanner& scanner, drone::Addon& dr
     ImGui::Text("%s  %s", in.radio.empty() ? "Receiver" : in.radio.c_str(),
                 in.connected ? "connected" : in.started ? "starting" : "not connected");
 
-    std::string mode = coordinated_mode ? "Detecting, coordinated"
-                       : in.started     ? "Receiving " + gui::band_label(scanner.active_band()) + " only"
-                                        : "Stopped";
+    const std::string mode = !in.started ? "Stopped" : coordinated_mode ? "Detecting, coordinated"
+                          : "Receiving " + gui::band_label(scanner.active_band()) + " only";
     next_on_line(text_w(mode.c_str()) + 20, 22);
-    dot(coordinated_mode ? kOk : kMuted);
+    dot(coordinated_mode && in.started ? kOk : kMuted);
     ImGui::SameLine(0, 6);
     ImGui::TextUnformatted(mode.c_str());
     if (!coordinated_mode && in.started && ImGui::IsItemHovered())
         ImGui::SetTooltip("Only this band is being received. Start detection visits Sub-GHz, 2.4 GHz and 5 GHz in turn.");
 
-    if (coordinated_mode) {
-        const std::string current = st.current ? st.current->band : std::string();
-        for (const auto& slot : st.slots) {
+    if (coordinated_mode && in.started) {
+        const auto plan = scanner.effective_coordinated_schedule();
+        const auto radio = scanner.status();
+        const double request = scanner.wifi_sample_rate().value_or(device_profile(scanner.device_type()).max_sample_rate_hz);
+        char rate_label[100];
+        if (radio.wifi_actual_rate_hz)
+            std::snprintf(rate_label, sizeof rate_label, "Wi-Fi RX %.3f MS/s actual (%.0f requested)",
+                          *radio.wifi_actual_rate_hz / 1e6, request / 1e6);
+        else
+            std::snprintf(rate_label, sizeof rate_label, "Wi-Fi RX %.0f MS/s requested", request / 1e6);
+        next_on_line(text_w(rate_label), 12);
+        ImGui::TextUnformatted(rate_label);
+        std::string dwell;
+        for (size_t index = 0; index < st.slots.size(); ++index) {
+            const auto& slot = st.slots[index];
             if (!slot.enabled) continue;
-            const char* name = slot.band == BAND_SUB_GHZ ? "Sub-GHz" : slot.band == BAND_WIFI_2G4 ? "2.4 GHz" : "5 GHz";
+            const char* name = !slot.name.empty() ? slot.name.c_str() : slot.band == BAND_SUB_GHZ ? "Sub-GHz" : slot.band == BAND_WIFI_2G4 ? "2.4 GHz" : "5 GHz";
             char label[64];
-            const bool now_here = slot.band == current;
+            const bool now_here = st.current && index < plan.slots.size() &&
+                std::any_of(plan.slots[index].visits.begin(), plan.slots[index].visits.end(),
+                    [&](const auto& v) { return v.center_hz == st.current->center_hz && v.label == st.current->label; });
             const double age = slot.last_visit_end_s > 0 ? now_s - slot.last_visit_end_s : -1;
-            if (now_here) std::snprintf(label, sizeof label, "%s  now", name);
+            if (now_here) {
+                dwell = "  |  Dwell " + std::to_string(std::lround(plan.slots[index].dwell_s * 1000)) + " ms";
+                std::snprintf(label, sizeof label, "%s  now", name);
+            }
             else if (age < 0) std::snprintf(label, sizeof label, "%s  not yet", name);
             else std::snprintf(label, sizeof label, "%s  %.0f s", name, age);
             next_on_line(text_w(label) + 14, 8);
@@ -568,6 +619,15 @@ void draw_status(coordinated::PanelState& cp, Scanner& scanner, drone::Addon& dr
         std::snprintf(cycle, sizeof cycle, "Cycle %llu", static_cast<unsigned long long>(st.cycle));
         next_on_line(text_w(cycle), 12);
         ImGui::TextDisabled("%s", cycle);
+        if (st.current) {
+            ImGui::TextWrapped("Current tune %.3f MHz  |  %s%s  |  Last cycle %.2f s",
+                               st.current->center_hz / 1e6, st.current->label.c_str(), dwell.c_str(), st.last_cycle_s);
+        }
+        const double input_rate = radio.wifi_actual_rate_hz.value_or(request);
+        if (!symbol_timing::supported_rate(input_rate))
+            ImGui::TextWrapped("Timing and link clock unavailable at this rate. Select 50 or 20 MS/s in Settings.");
+        else if (input_rate > 25e6)
+            ImGui::TextWrapped("Wideband RX. Native 50 MS/s timing and link clock. Classifier uses one filtered 20 MS/s view per interval.");
     }
 
     const char* dec = drones.unified ? "Decoders on" : "Decoders off";
@@ -635,9 +695,9 @@ void draw_status(coordinated::PanelState& cp, Scanner& scanner, drone::Addon& dr
     else if (in.started && failed)
         gui::note(("The classifier failed to start: " + (ms.error.empty() ? ms.state : ms.error) +
                    ". Rows still use link timing, DroneID and Remote ID.").c_str(), true);
-    if (coordinated_mode && (st.overflows || st.empty_captures))
+    if (in.started && coordinated_mode && (st.overflows || st.empty_captures))
         gui::note(("Receiver overflows in " + std::to_string(st.overflows) + " visit(s), empty captures " +
-                   std::to_string(st.empty_captures) + ": those visits are not valid coverage (Coverage tab).").c_str(), true);
+                   std::to_string(st.empty_captures) + ". See Coverage for invalid visits. To reduce load, select 20 MS/s in Settings and reconnect.").c_str(), true);
     for (const auto& p : in.problems) gui::note(p.c_str(), true);
 }
 
@@ -689,6 +749,17 @@ void draw_positions(const Detection& row, Clock::time_point now) {
         add("Aircraft", row.packet->positions.aircraft);
         add("Pilot", row.packet->positions.pilot);
         add("Home", row.packet->positions.home);
+    }
+    std::optional<dc::ReportedPosition> lb_aircraft, lb_home;
+    if (row.lightbridge && !row.packet) {
+        const auto convert = [](const std::optional<lightbridge::Fix>& f) -> std::optional<dc::ReportedPosition> {
+            if (!f) return std::nullopt;
+            return dc::ReportedPosition{f->latitude, f->longitude, f->height_m, {}, f->speed_m_s, f->observed, "lightbridge"};
+        };
+        lb_aircraft = convert(row.lightbridge->aircraft_fix);
+        lb_home = convert(row.lightbridge->home_fix);
+        add("Aircraft", lb_aircraft);
+        add("Home", lb_home);
     }
     for (const auto& rid : row.remote_id) {
         add("Aircraft", rid.positions.aircraft);
@@ -903,6 +974,306 @@ void draw_same_drone(State& state, const Detection& row, const Grouping& g, cons
     gui::note("Rows are kept apart; this only marks rows that probably describe one aircraft.");
 }
 
+// ---------------------------------------------------------------- Lightbridge telemetry
+
+std::string join_parts(std::initializer_list<std::string> parts, const char* sep = "  ·  ") {
+    std::string out;
+    for (const auto& p : parts)
+        if (!p.empty()) out += (out.empty() ? "" : sep) + p;
+    return out;
+}
+std::string field_value(const lightbridge::Aircraft& a, const char* name, int decimals = -1) {
+    const auto* f = a.field(name);
+    if (!f) return "";
+    std::string v = f->text;
+    if (decimals >= 0 && f->numeric) {
+        char b[48];
+        std::snprintf(b, sizeof b, "%.*f", decimals, f->number);
+        v = b;
+    }
+    return f->unit.empty() ? v : v + " " + f->unit;
+}
+// One telemetry card: its title, value, a second line, and the newest of its fields' times.
+struct Card {
+    const char* title;
+    std::string value, detail;
+    Clock::time_point observed{};
+};
+Clock::time_point newest(const lightbridge::Aircraft& a, std::initializer_list<const char*> names) {
+    Clock::time_point t{};
+    for (const char* n : names)
+        if (const auto* f = a.field(n)) t = std::max(t, f->observed);
+    return t;
+}
+std::vector<Card> telemetry_cards(const lightbridge::Aircraft& a) {
+    std::vector<Card> cards;
+    char b[128];
+    {
+        Card c{"Position"};
+        const auto lat = a.number("Latitude"), lon = a.number("Longitude");
+        if (lat && lon && lightbridge::plausible_fix(*lat, *lon)) {
+            std::snprintf(b, sizeof b, "%.6f, %.6f", *lat, *lon);
+            c.value = b;
+        } else if (lat || a.field("GPS satellites")) {
+            c.value = "no fix";
+        }
+        if (const auto sats = field_value(a, "GPS satellites"); !sats.empty()) c.detail = sats + " satellites";
+        c.observed = newest(a, {"Latitude", "Longitude", "GPS satellites"});
+        cards.push_back(c);
+    }
+    {
+        Card c{"Height"};
+        c.value = field_value(a, "Height", 1);
+        if (const auto u = field_value(a, "Ultrasonic height"); !u.empty()) c.detail = "ultrasonic " + u;
+        c.observed = newest(a, {"Height", "Ultrasonic height"});
+        cards.push_back(c);
+    }
+    {
+        Card c{"Speed"};
+        const auto vx = a.number("Velocity x"), vy = a.number("Velocity y"), vz = a.number("Velocity z");
+        if (vx && vy) {
+            std::snprintf(b, sizeof b, "%.1f m/s", std::hypot(*vx, *vy));
+            c.value = b;
+        }
+        if (vz) {
+            std::snprintf(b, sizeof b, "vertical %+.1f m/s", -*vz);
+            c.detail = b;
+        }
+        c.observed = newest(a, {"Velocity x", "Velocity y", "Velocity z"});
+        cards.push_back(c);
+    }
+    {
+        Card c{"Attitude"};
+        const auto pitch = a.number("Pitch"), roll = a.number("Roll"), yaw = a.number("Yaw");
+        if (pitch && roll && yaw) {
+            std::snprintf(b, sizeof b, "%.1f° / %.1f° / %.1f°", *pitch, *roll, *yaw);
+            c.value = b;
+            c.detail = "pitch / roll / yaw";
+        }
+        c.observed = newest(a, {"Pitch", "Roll", "Yaw"});
+        cards.push_back(c);
+    }
+    {
+        Card c{"Battery"};
+        c.value = field_value(a, "Charge");
+        if (c.value.empty()) c.value = field_value(a, "Battery");
+        c.detail = join_parts({field_value(a, "Pack voltage", 2), field_value(a, "Current", 2), field_value(a, "Temperature", 1)});
+        c.observed = newest(a, {"Charge", "Battery", "Pack voltage", "Current", "Temperature"});
+        cards.push_back(c);
+    }
+    {
+        Card c{"Flight"};
+        if (const auto* rc = a.field("No RC signal")) c.value = rc->text == "yes" ? "no RC signal" : "RC linked";
+        const auto state = field_value(a, "Flight-controller state");
+        c.detail = join_parts({state.empty() ? "" : "FC state " + state,
+                               field_value(a, "Useful time").empty() ? "" : "flight time left " + field_value(a, "Useful time")});
+        c.observed = newest(a, {"No RC signal", "Flight-controller state", "Useful time", "Go-home / landing reason"});
+        cards.push_back(c);
+    }
+    {
+        Card c{"Gimbal"};
+        const auto gp = a.number("Gimbal pitch"), gy = a.number("Gimbal yaw");
+        if (gp && gy) {
+            std::snprintf(b, sizeof b, "%.1f° / %.1f°", *gp, *gy);
+            c.value = b;
+        }
+        c.detail = join_parts({gp ? "pitch / yaw" : "", field_value(a, "Mode")});
+        c.observed = newest(a, {"Gimbal pitch", "Gimbal yaw", "Mode"});
+        cards.push_back(c);
+    }
+    {
+        Card c{"Home point"};
+        const auto lat = a.number("Home latitude"), lon = a.number("Home longitude");
+        if (lat && lon) {
+            std::snprintf(b, sizeof b, "%.6f, %.6f", *lat, *lon);
+            c.value = b;
+        } else if (const auto* set = a.field("Home point set")) {
+            c.value = set->text == "yes" ? "set" : "not set";
+        }
+        c.observed = newest(a, {"Home latitude", "Home longitude", "Home point set"});
+        cards.push_back(c);
+    }
+    {
+        Card c{"Camera"};
+        if (const auto* mode = a.field("Camera mode")) c.value = mode->number == 1 ? "recording" : "photo mode";
+        const auto free = field_value(a, "SD card free"), total = field_value(a, "SD card total");
+        if (!free.empty()) c.detail = "SD " + free + " free of " + total;
+        c.observed = newest(a, {"Camera mode", "SD card free"});
+        cards.push_back(c);
+    }
+    return cards;
+}
+
+void draw_lightbridge_packet(const lightbridge::Packet& p, Clock::time_point now) {
+    ImGui::TextWrapped("%s  (%s -> %s)", p.label.c_str(), p.sender.c_str(), p.receiver.c_str());
+    ImGui::TextDisabled("Sequence %d · %zu bytes · command %02x/%02x · header CRC8 and packet CRC16 valid", p.sequence,
+                        p.length, p.command_set, p.command_id);
+    ImGui::TextDisabled("%s, %s · %.1f MHz · %s · %s", wall_time(p.observed, now).c_str(), ago(seconds_since(p.observed, now)).c_str(),
+                        p.channel_hz / 1e6, p.modulation.c_str(), lightbridge::key_text(p.key).c_str());
+    ImGui::TextDisabled("Burst quality: CP coherence %.3f, %d clean pilots, held-out residual %.2f of noise", p.cp_coherence,
+                        p.good_pilots, p.residual_ratio);
+    if (!p.summary.empty()) ImGui::TextWrapped("%s", p.summary.c_str());
+    if (!p.fields.empty() && ImGui::BeginTable("##lb packet fields", 3,
+                                               ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("Field", ImGuiTableColumnFlags_WidthStretch, 1.4f);
+        ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 1.4f);
+        ImGui::TableSetupColumn("Basis", ImGuiTableColumnFlags_WidthStretch, .7f);
+        ImGui::TableHeadersRow();
+        for (const auto& f : p.fields) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(f.name.c_str());
+            ImGui::TableNextColumn();
+            ImGui::TextWrapped("%s%s%s", f.text.c_str(), f.unit.empty() ? "" : " ", f.unit.c_str());
+            ImGui::TableNextColumn();
+            ImGui::TextDisabled("%s", f.confidence.c_str());
+        }
+        ImGui::EndTable();
+    }
+    std::string spaced;
+    for (std::size_t i = 0; i + 1 < p.hex.size(); i += 2) spaced += (i ? " " : "") + p.hex.substr(i, 2);
+    ImGui::TextDisabled("Bytes");
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextUnformatted(spaced.c_str());
+    ImGui::PopTextWrapPos();
+    if (ImGui::SmallButton("Copy bytes")) ImGui::SetClipboardText(spaced.c_str());
+}
+
+void draw_lightbridge(State& state, const Detection& row, const Inputs& in, const Actions& act) {
+    const auto& a = *row.lightbridge;
+    const double age = seconds_since(a.last, in.now);
+    ImGui::SeparatorText("Lightbridge telemetry");
+    dot(age <= 5 ? kOk : age <= 30 ? kWarn : kMuted);
+    ImGui::SameLine();
+    char line[200];
+    std::snprintf(line, sizeof line, "%s · %.1f pkt/s · %llu packets · last packet %s", age <= 5 ? "Live" : "Quiet",
+                  a.rate(in.now), (unsigned long long)a.packets, ago(age).c_str());
+    ImGui::TextUnformatted(line);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("The receiver is shared between bands, so telemetry arrives in steps: each time the\n"
+                          "scanner visits this aircraft's channel. Follow the aircraft to visit it more often.");
+    const double hz = dc::lightbridge_hz(a);
+    if (act.follow_lightbridge && hz > 0) {
+        const bool following = in.lightbridge_following_hz > 0 && std::abs(in.lightbridge_following_hz - hz) < 1e6;
+        if (following ? ImGui::SmallButton("Stop following") : ImGui::SmallButton("Follow this aircraft")) {
+            if (following && act.stop_following_lightbridge) act.stop_following_lightbridge();
+            else act.follow_lightbridge(hz);
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Adds a longer visit to %.1f MHz every scan cycle (up to half the receiver's time),\n"
+                              "so the telemetry updates about every second. Other bands are visited less often\n"
+                              "meanwhile. Ends by itself 30 s after the aircraft is last heard.", hz / 1e6);
+        if (following) {
+            ImGui::SameLine();
+            ImGui::TextColored(kAccent, "following");
+        }
+    }
+
+    // Cards: value, a second line and their own age; highlighted for a second when they change.
+    const auto cards = telemetry_cards(a);
+    const float avail = ImGui::GetContentRegionAvail().x;
+    const int columns = avail > 520 * ui_scale() ? 3 : 2;
+    if (ImGui::BeginTable("##lb cards", columns, ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchSame)) {
+        for (const auto& c : cards) {
+            ImGui::TableNextColumn();
+            const std::string key = std::to_string(a.id) + "|" + c.title;
+            auto& seen = state.lb_card_seen[key];
+            if (c.observed > seen.first) {
+                if (seen.first != Clock::time_point{}) seen.second = ImGui::GetTime();
+                seen.first = c.observed;
+            }
+            const bool fresh = ImGui::GetTime() - seen.second < 1.0;
+            ImGui::TextDisabled("%s", c.title);
+            if (c.value.empty()) ImGui::TextDisabled("-");
+            else if (fresh) ImGui::TextColored(kAccent, "%s", c.value.c_str());
+            else ImGui::TextUnformatted(c.value.c_str());
+            if (!c.detail.empty()) {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                ImGui::TextWrapped("%s", c.detail.c_str());
+                ImGui::PopStyleColor();
+            }
+            if (c.observed != Clock::time_point{}) {
+                const double s = seconds_since(c.observed, in.now);
+                ImGui::TextColored(s <= 5 ? kOk : kMuted, "%s", ago(s).c_str());
+            }
+        }
+        ImGui::EndTable();
+    }
+    gui::note("Self-reported by the aircraft in its downlink telemetry (CRC-checked, not authenticated).");
+
+    if (ImGui::TreeNode("All fields")) {
+        ImGui::Checkbox("Show raw fields", &state.lb_show_raw);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Raw: the bytes are shown, but their meaning is not established.");
+        if (ImGui::BeginTable("##lb fields", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
+            ImGui::TableSetupColumn("Message", ImGuiTableColumnFlags_WidthStretch, 1.2f);
+            ImGui::TableSetupColumn("Field", ImGuiTableColumnFlags_WidthStretch, 1.2f);
+            ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 1.2f);
+            ImGui::TableSetupColumn("Age", ImGuiTableColumnFlags_WidthFixed, 80 * ui_scale());
+            ImGui::TableHeadersRow();
+            for (const auto& key : a.order) {
+                const auto it = a.fields.find(key);
+                if (it == a.fields.end()) continue;
+                const auto& f = it->second;
+                if (f.confidence == "raw" && !state.lb_show_raw) continue;
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::TextDisabled("%s", f.message.c_str());
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(f.name.c_str());
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s; updated %llu times", f.confidence.c_str(), (unsigned long long)f.updates);
+                ImGui::TableNextColumn();
+                ImGui::TextWrapped("%s%s%s", f.text.c_str(), f.unit.empty() ? "" : " ", f.unit.c_str());
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(ago(seconds_since(f.observed, in.now)).c_str());
+            }
+            ImGui::EndTable();
+        }
+        ImGui::TreePop();
+    }
+
+    if (ImGui::TreeNodeEx("Decoded packets", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::TextDisabled("Newest first, last %zu of %llu. Click one for its fields and bytes.", a.recent.size(),
+                            (unsigned long long)a.packets);
+        const float h = std::min(220.f * ui_scale(), (ImGui::GetTextLineHeightWithSpacing() + 2) * float(a.recent.size() + 1) + 8);
+        if (ImGui::BeginTable("##lb packets", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerH |
+                                                 ImGuiTableFlags_SizingStretchProp, {0, h})) {
+            ImGui::TableSetupScrollFreeze(0, 1);
+            ImGui::TableSetupColumn("Time", ImGuiTableColumnFlags_WidthFixed, 72 * ui_scale());
+            ImGui::TableSetupColumn("Message", ImGuiTableColumnFlags_WidthStretch, 1.3f);
+            ImGui::TableSetupColumn("Summary", ImGuiTableColumnFlags_WidthStretch, 2.f);
+            ImGui::TableSetupColumn("MHz", ImGuiTableColumnFlags_WidthFixed, 56 * ui_scale());
+            ImGui::TableHeadersRow();
+            for (auto it = a.recent.rbegin(); it != a.recent.rend(); ++it) {
+                const auto& p = *it;
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::PushID(int(p.serial));
+                const bool selected = state.lb_packet == p.serial;
+                if (ImGui::Selectable(wall_time(p.observed, in.now).c_str(), selected, ImGuiSelectableFlags_SpanAllColumns))
+                    state.lb_packet = selected ? 0 : p.serial;
+                ImGui::PopID();
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(p.label.c_str());
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(p.summary.c_str());
+                ImGui::TableNextColumn();
+                ImGui::Text("%.1f", p.channel_hz / 1e6);
+            }
+            ImGui::EndTable();
+        }
+        if (state.lb_packet) {
+            const auto it = std::find_if(a.recent.begin(), a.recent.end(), [&](const lightbridge::Packet& p) { return p.serial == state.lb_packet; });
+            if (it == a.recent.end()) {
+                ImGui::TextDisabled("The selected packet has left the list (only the latest %zu are kept).", lightbridge::max_recent_packets);
+            } else {
+                ImGui::SeparatorText("Selected packet");
+                draw_lightbridge_packet(*it, in.now);
+            }
+        }
+        ImGui::TreePop();
+    }
+}
+
 void draw_details(State& state, coordinated::PanelState& cp, const Detection* row, const Inputs& in, const Actions& act,
                   const Grouping& g) {
     if (!row) {
@@ -915,6 +1286,7 @@ void draw_details(State& state, coordinated::PanelState& cp, const Detection* ro
     gui::note(v.basis.c_str());
     if (!v.detail.empty()) gui::note(v.detail.c_str());
     if (row->conflict) gui::note("Timing and reported identity conflict.", true);
+    if (row->lightbridge) draw_lightbridge(state, *row, in, act);
     if (in.rows) draw_same_drone(state, *row, g, *in.rows);
 
     ImGui::SeparatorText("Models");
@@ -949,6 +1321,17 @@ void draw_details(State& state, coordinated::PanelState& cp, const Detection* ro
             key_value("Classifier", b);
         }
         key_value("Identity", dc::display_identity(*row));
+        if (row->lightbridge) {
+            const auto& a = *row->lightbridge;
+            char b[160];
+            std::snprintf(b, sizeof b, "%.1f MHz (heard with the receiver at %.1f MHz)", dc::lightbridge_hz(a) / 1e6, a.rx_center_hz / 1e6);
+            key_value("Downlink channel", b);
+            key_value("Modulation", a.modulation.empty() ? "-" : a.modulation);
+            key_value("Telemetry key", lightbridge::key_text(a.key));
+            key_value("Session ID", a.session.empty() ? "not decoded yet" : a.session + " (per power-on)");
+            std::snprintf(b, sizeof b, "%+.0f Hz (fine offset, modulo 10.94 kHz)", a.carrier_offset_hz);
+            key_value("Carrier offset", b);
+        }
         if (row->packet && row->packet->readable && !row->packet->serial.empty())
             key_value("Serial", row->packet->serial + " (self-reported)");
         for (const auto& rid : row->remote_id)
@@ -992,6 +1375,9 @@ void draw_details(State& state, coordinated::PanelState& cp, const Detection* ro
         ImGui::BulletText("DroneID %s, last %s",
                           row->packet->encrypted ? "(encrypted)" : row->packet->readable ? "(readable)" : "(unreadable)",
                           ago(seconds_since(row->packet->observed, in.now)).c_str());
+    if (row->lightbridge)
+        ImGui::BulletText("Lightbridge downlink, %llu packets, last %s", (unsigned long long)row->lightbridge->packets,
+                          ago(seconds_since(row->lightbridge->last, in.now)).c_str());
     for (const auto& rid : row->remote_id)
         ImGui::BulletText("Remote ID%s, last %s", rid.transport.empty() ? "" : (" over " + rid.transport).c_str(),
                           ago(seconds_since(rid.observed, in.now)).c_str());
@@ -1016,6 +1402,9 @@ void draw_details(State& state, coordinated::PanelState& cp, const Detection* ro
         if (const auto offset = droneid_offset_text(*row); !offset.empty()) text += "DroneID offset: " + offset + "\n";
         if (const auto grid = link_grid_text(*row); !grid.empty()) text += "Link grid: " + grid + "\n";
         if (const auto clock = link_clock_text(*row); !clock.empty()) text += "Link clock: " + clock + "\n";
+        if (row->lightbridge)
+            for (const auto& c : telemetry_cards(*row->lightbridge))
+                if (!c.value.empty()) text += std::string(c.title) + ": " + c.value + (c.detail.empty() ? "" : " (" + c.detail + ")") + "\n";
         ImGui::SetClipboardText(text.c_str());
     }
     const auto kinds = evidence_kinds(*row);
@@ -1142,7 +1531,7 @@ void draw_drone_line(State& state, const DroneLine& line, const Inputs& in, cons
     }
     // evidence_kinds' fixed order across rows.
     std::vector<std::string> ordered;
-    for (const char* k : {"Link", "DroneID", "Remote ID", "Classifier"})
+    for (const char* k : {"Link", "DroneID", "Lightbridge", "Remote ID", "Classifier"})
         if (std::find(kinds.begin(), kinds.end(), k) != kinds.end()) ordered.push_back(k);
     ImGui::TextWrapped("%s", join(ordered, " · ").c_str());
     if (conflict) ImGui::TextColored(kWarn, "conflicting claims");
@@ -1344,7 +1733,7 @@ void draw_band_bar(State& state, Scanner& scanner, const std::vector<const Detec
                         hi = {x(m.high_hz), bar_bot - bar_h * .22f};
                         dl->AddRectFilled(lo, hi, colour_u32(rm.colour, .28f * a));
                         dl->AddRect(lo, hi, c, 0, 0, w);
-                    } else if (m.kind == bb::Kind::DroneId) {
+                    } else if (m.kind == bb::Kind::DroneId || m.kind == bb::Kind::Lightbridge) {
                         dl->AddLine({cx, bar_top - 2 * scale}, {cx, bar_bot + 2 * scale}, c, (selected ? 3.5f : 2.2f) * scale);
                         lo = {cx - 4 * scale, bar_top};
                         hi = {cx + 4 * scale, bar_bot};
@@ -1384,7 +1773,8 @@ void draw_band_bar(State& state, Scanner& scanner, const std::vector<const Detec
         dl->AddText({x(seg.band_low_hz), ty}, ImGui::GetColorU32(ImGuiCol_TextDisabled), b);
         std::snprintf(b, sizeof b, "%g", seg.band_high_hz / 1e6);
         dl->AddText({x(seg.band_high_hz) - ImGui::CalcTextSize(b).x, ty}, ImGui::GetColorU32(ImGuiCol_TextDisabled), b);
-        dl->AddText({(x0 + x1 - ImGui::CalcTextSize(seg.name).x) / 2, ty}, colour_u32(text, .9f), seg.name);
+        const char* axis_name = seg.band_low_hz == 5150e6 ? "5.1-5.2 GHz" : seg.name;
+        dl->AddText({(x0 + x1 - ImGui::CalcTextSize(axis_name).x) / 2, ty}, colour_u32(text, .9f), axis_name);
     }
     int lines = 0;
     for (const auto& p : placed) lines = std::max(lines, p.line + 1);

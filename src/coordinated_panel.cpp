@@ -532,9 +532,13 @@ void draw_inspector(PanelState& state, Scanner& scanner, const std::vector<Entry
         state.retention_captures = std::clamp(state.retention_captures, 1, 64);
         if (retain) scanner.set_iq_retention(size_t(state.retention_captures));
     }
-    const auto status = scanner.status();
-    const double capture_mb = status.wifi_actual_rate_hz.value_or(20e6) * 0.52 * 8 / 1e6;
-    ImGui::TextDisabled("About %.0f MB per retained coordinated capture; %zu retained now. Evidence that arrives after its capture was evicted exports metadata only.",
+    const auto plan = scanner.effective_coordinated_schedule();
+    double capture_mb = 0;
+    for (const auto& slot : plan.slots)
+        if (slot.enabled && slot.band != BAND_SUB_GHZ)
+            for (const auto& visit : slot.visits)
+                capture_mb = std::max(capture_mb, visit.sample_rate_hz * (slot.dwell_s + plan.preroll_s) * 8 / 1e6);
+    ImGui::TextDisabled("Up to %.0f MB per scheduled Wi-Fi capture, %zu retained now. Evidence that arrives after its capture was evicted exports metadata only.",
                         capture_mb, scanner.retained_capture_seqs().size());
 }
 }  // namespace
@@ -576,6 +580,20 @@ void draw_coverage_view(PanelState& state, Scanner& scanner) {
     const auto st = scanner.coordinated_status();
     const double now = Scanner::now_steady_s();
     const auto schedule = scanner.effective_coordinated_schedule();
+    if (ImGui::TreeNode("Scheduled frequencies and dwell")) {
+        for (const auto& slot : schedule.slots) {
+            std::string centres;
+            for (const auto& v : slot.visits) {
+                char mhz[32];
+                std::snprintf(mhz, sizeof mhz, "%.1f", v.center_hz / 1e6);
+                if (!centres.empty()) centres += ", ";
+                centres += mhz;
+            }
+            ImGui::TextWrapped("%s%s | %.0f ms dwell | tune centres (MHz) %s", slot_label(slot),
+                               slot.enabled ? "" : " (off)", slot.dwell_s * 1e3, centres.c_str());
+        }
+        ImGui::TreePop();
+    }
     if (coordinated) {
         draw_strip(st, schedule, now);
         draw_coverage(st, schedule, now);

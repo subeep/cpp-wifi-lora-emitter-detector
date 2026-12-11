@@ -1,4 +1,5 @@
 #include "scanner.hpp"
+#include "four_band_schedule.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -746,7 +747,13 @@ void Scanner::note_capture_health(bool got_data) {
 // retries more and spaces attempts out a bit more to drive the odds
 // down further (~0.4% for 6 attempts) rather than requiring a manual
 // retry via the device selector.
-bool Scanner::connect_sdr(const DeviceProfile& profile, std::optional<double> gain) {
+bool Scanner::connect_sdr(const DeviceProfile& configured, std::optional<double> gain) {
+    // Leave custom device arguments alone. Apply
+    // the same USB queue depth on initial connection and stall recovery.
+    DeviceProfile profile = configured;
+    const double selected_rate = wifi_sample_rate().value_or(0);
+    if (profile.device_args == DEVICE_ARGS && (selected_rate == 20e6 || coord::four_band_rate(selected_rate)))
+        profile.device_args = "type=b200,num_recv_frames=896,recv_frame_size=16360";
     std::exception_ptr last_error;
     for (int attempt = 0; attempt < 6 && !stop_flag_.load(); ++attempt) {
         // Explicitly destroy any previous handle *before* constructing
@@ -1260,6 +1267,7 @@ void Scanner::commit_lora_analysis(const std::vector<std::complex<float>>& iq_ra
                 if (received_ns >= d.last_uplink_host_ns) {
                     d.last_uplink_host_ns = received_ns;
                     d.last_uplink_freq_hz = d.last_freq_hz;
+                    d.last_uplink_power_dbfs = row.power_dbfs;
                 }
             }
             if(row.rf_cluster_id&&std::find(d.rf_clusters.begin(),d.rf_clusters.end(),*row.rf_cluster_id)==d.rf_clusters.end()){
@@ -1342,15 +1350,11 @@ void Scanner::process_step_captures(const ScanStep& step, const std::string& ban
     // this channel's own captures, independent of the segments
     // above - a correlator hit IS the detection signal (see
     // wifi_phy.hpp's file header for why bandwidth can't be a
-    // gate here). Each WiFi ScanStep is already centered on one
-    // real channel, offset by WIFI_CHANNEL_CAPTURE_OFFSET_HZ
-    // (see config.hpp's scan_plan_for_band()) to keep that
-    // channel's peak off the DC-guard notch - recover the real
-    // channel center to mix baseband/report the emitter at,
-    // rather than the offset tuned frequency.
+    // gate here). The record carries the selected primary independently of RF tuning.
     if (step.band == BAND_WIFI_2G4 || step.band == BAND_WIFI_5G) {
         bool try_dsss = (step.band == BAND_WIFI_2G4);  // no DSSS/CCK in 5GHz
-        double real_channel_hz = step.center_hz - WIFI_CHANNEL_CAPTURE_OFFSET_HZ;
+        double real_channel_hz = capture_records.empty() ? step.center_hz - WIFI_CHANNEL_CAPTURE_OFFSET_HZ
+                                                         : capture_records.front().channel_hz;
         int channel_num = nearest_wifi_channel(step.band, real_channel_hz);
         std::string ts = current_time_hhmmss();
 
@@ -1905,7 +1909,7 @@ double default_wifi_rate(const DeviceProfile& profile, std::optional<double> ove
 coord::Schedule Scanner::effective_coordinated_schedule() const {
     std::lock_guard<std::mutex> lock(config_mutex_);
     if (coordinated_schedule_) return *coordinated_schedule_;
-    return coord::default_schedule(default_wifi_rate(device_profile(device_type_), wifi_sample_rate_hz_));
+    return coord::schedule_for_rate(default_wifi_rate(device_profile(device_type_), wifi_sample_rate_hz_));
 }
 
 CoordinatedStatus Scanner::coordinated_status() const {
@@ -1995,6 +1999,7 @@ void Scanner::run_coordinated(const DeviceProfile& profile, std::optional<double
     coord::Schedule schedule;
     uint64_t version = ~uint64_t(0);
     std::vector<size_t> cursors;
+    std::map<double, size_t> primary_turns;
     std::vector<double> first_wrap_s;         // per slot, -1 until the cursor first wraps
     std::vector<uint64_t> first_wrap_visits;  // slot visit count at that wrap
     uint64_t cycle = 0, visit_seq = 0;
@@ -2031,7 +2036,7 @@ void Scanner::run_coordinated(const DeviceProfile& profile, std::optional<double
             else if (lora_lock_freq_) conflict = "A LoRa frequency lock is set; clear it to run coordinated mode.";
             if (coordinated_schedule_version_ != version) {
                 version = coordinated_schedule_version_;
-                schedule = coordinated_schedule_.value_or(coord::default_schedule(wifi_rate));
+                schedule = coordinated_schedule_.value_or(coord::schedule_for_rate(wifi_rate));
                 new_schedule = true;
             }
             if (gain_dirty_ && sdr_) {
@@ -2044,6 +2049,7 @@ void Scanner::run_coordinated(const DeviceProfile& profile, std::optional<double
             // A schedule change is a new configuration: cursors and measured
             // sweeps restart; earlier visit records stay as history.
             cursors.assign(schedule.slots.size(), 0);
+            primary_turns.clear();
             first_wrap_s.assign(schedule.slots.size(), -1.0);
             first_wrap_visits.assign(schedule.slots.size(), 0);
             std::lock_guard<std::mutex> lock(status_mutex_);
@@ -2075,7 +2081,7 @@ void Scanner::run_coordinated(const DeviceProfile& profile, std::optional<double
 
         // Plan the whole cycle first so the last sub-GHz visit can commit the
         // sub-GHz registry (one commit per cycle, as the sub-GHz mode does).
-        struct Planned { size_t slot, visit; bool last_of_slot; std::optional<droneid_followup::Visit> followup; };
+        struct Planned { size_t slot, visit; bool last_of_slot; std::optional<droneid_followup::Visit> followup; bool lightbridge = false; };
         std::vector<Planned> planned;
         std::vector<bool> wrapped(schedule.slots.size(), false);
         for (size_t si = 0; si < schedule.slots.size(); ++si) {
@@ -2087,15 +2093,22 @@ void Scanner::run_coordinated(const DeviceProfile& profile, std::optional<double
         }
         // DroneID follow-up visits: extra to the schedule, spread through the cycle, and
         // bounded by the queue's own time share. They never move a slot's cursor.
-        if (auto* followup = droneid_followup_.load()) {
-            auto extra = followup->plan(now_seconds(), coord::estimate(schedule).cycle_s, schedule.settle_s + schedule.preroll_s);
-            extra.erase(std::remove_if(extra.begin(), extra.end(), [&](const droneid_followup::Visit& f) {
-                return !(f.dwell_s > 0) || (f.dwell_s + schedule.preroll_s) * wifi_rate * 8 > coord::MAX_VISIT_IQ_BYTES;
-            }), extra.end());
+        {
+            // DroneID follow-ups, then Lightbridge follow-ups (Lightbridge links open no DroneID search).
+            std::vector<Planned> extra;
+            const auto usable = [&](const droneid_followup::Visit& f) {
+                return f.dwell_s > 0 && (f.dwell_s + schedule.preroll_s) * wifi_rate * 8 <= coord::MAX_VISIT_IQ_BYTES;
+            };
+            const double cycle_s = coord::estimate(schedule).cycle_s, overhead_s = schedule.settle_s + schedule.preroll_s;
+            if (auto* followup = droneid_followup_.load())
+                for (const auto& f : followup->plan(now_seconds(), cycle_s, overhead_s))
+                    if (usable(f)) extra.push_back(Planned{0, 0, false, f, false});
+            if (auto* followup = lightbridge_followup_.load())
+                for (const auto& f : followup->plan(now_seconds(), cycle_s, overhead_s, wifi_rate))
+                    if (usable(f)) extra.push_back(Planned{0, 0, false, f, true});
             const size_t ordinary = planned.size();
             for (size_t k = extra.size(); k-- > 0;)
-                planned.insert(planned.begin() + std::ptrdiff_t((k + 1) * ordinary / (extra.size() + 1)),
-                               Planned{0, 0, false, extra[k]});
+                planned.insert(planned.begin() + std::ptrdiff_t((k + 1) * ordinary / (extra.size() + 1)), extra[k]);
         }
 
         const double cycle_start = now_seconds();
@@ -2182,10 +2195,17 @@ void Scanner::run_coordinated(const DeviceProfile& profile, std::optional<double
                 job.actual_rate = actual_rate;
                 job.observer_only = v.kind == coord::VisitKind::DroneOnly;
                 auto record = new_capture_record(step, profile, v.sample_rate_hz, capture_s, cr);
+                if (v.kind == coord::VisitKind::WifiChannel) {
+                    record.channel_hz = coord::window_primary(v, primary_turns[v.center_hz]++);
+                    record.channel = nearest_wifi_channel(v.band, record.channel_hz);
+                }
                 rec.capture_seq = record.capture_seq;  // links detector evidence back to this visit
                 // Before the capture reaches the observers, so the decoder can serve it first.
-                if (is_followup)
+                if (is_followup && p.lightbridge) {
+                    if (auto* followup = lightbridge_followup_.load()) followup->visit_done(*p.followup, record.capture_seq, rec.valid);
+                } else if (is_followup) {
                     if (auto* followup = droneid_followup_.load()) followup->visit_done(*p.followup, record.capture_seq, rec.valid);
+                }
                 if (v.kind == coord::VisitKind::WifiChannel) {
                     std::lock_guard<std::mutex> lock(status_mutex_);
                     status_.wifi_requested_rate_hz = v.sample_rate_hz;

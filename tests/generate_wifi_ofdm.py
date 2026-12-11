@@ -63,7 +63,7 @@ def make(rate,code,bpsc,dbps, name=None, bad_fcs=False, bad_sig=False, sample_ra
  if multipath: wave=np.convolve(wave, np.r_[1.,0,0,.18+.12j,0,0,-.07j])
  # Keep only 4 us lead-in; match the decoder's burst API.
  wave=np.r_[np.zeros(80), wave, np.zeros(80)]
- if sample_rate != 20e6: wave=resample_poly(wave,14,5)
+ if sample_rate != 20e6: wave=resample_poly(wave,int(sample_rate),20_000_000)
  rng=np.random.default_rng(rate)
  wave=wave*np.exp(2j*np.pi*(42000-offset)*np.arange(len(wave))/sample_rate)+.004*(rng.normal(size=len(wave))+1j*rng.normal(size=len(wave)))
  if truncate: wave=wave[:int(len(wave)*.7)]
@@ -79,6 +79,7 @@ if __name__ == '__main__':
  make(6,11,1,24,name="bad-fcs",bad_fcs=True)
  make(6,11,1,24,name="bad-signal",bad_sig=True)
  make(6,11,1,24,name="truncated",truncate=True)
- make(6,11,1,24,name="offset-56m",sample_rate=56e6,offset=1.5e6,multipath=True)
+ for mhz in (48,50,56):
+  make(6,11,1,24,name=f"offset-{mhz}m",sample_rate=mhz*1e6,offset=1.5e6,multipath=True)
  make(54,12,6,216,name="multipath-54",multipath=True)
  make(6,11,1,24,name="long-pilot-wrap",long=True)

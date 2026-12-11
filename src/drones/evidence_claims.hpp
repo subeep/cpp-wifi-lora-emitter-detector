@@ -2,6 +2,7 @@
 
 #include "carrier_offset.hpp"
 #include "frame_timing.hpp"
+#include "lightbridge_state.hpp"
 #include "symbol_timing_monitor.hpp"
 #include <algorithm>
 #include <deque>
@@ -578,6 +579,9 @@ struct Detection {
     // Display only: where its Lightbridge link's symbol grid sat in each of those captures, on the
     // receiver's device clock (frame_timing.hpp chains them into a sharper clock).
     std::vector<frame_timing::Sample> frame_samples;
+    // A Lightbridge aircraft decoded from CRC-valid downlink packets (lightbridge_state.hpp):
+    // identity, latest telemetry and recent packets. Shared, so rows copy cheaply.
+    lightbridge::AircraftPtr lightbridge;
 };
 
 // Keep Remote ID current across a coordinated sweep (about 26 seconds per revisit).
@@ -598,8 +602,16 @@ inline bool remote_id_serial_matches(std::string_view reported, std::string_view
     return digit(reported[4]) == static_cast<int>(serial.size());
 }
 
+// A Lightbridge aircraft's row is current while its packets are.
+inline bool lightbridge_current(const lightbridge::Aircraft& a, Clock::time_point now) {
+    return a.packets > 0 && a.last <= now + std::chrono::seconds(1) && now - a.last <= lightbridge::aircraft_lifetime;
+}
+// The decoded channel, else the receiver centre it was heard at.
+inline double lightbridge_hz(const lightbridge::Aircraft& a) { return a.channel_hz > 0 ? a.channel_hz : a.rx_center_hz; }
+
 inline std::map<std::string, Detection> detections(
-    const Store& store, Clock::time_point now, const std::vector<RemoteIdSighting>& remote_ids = {}) {
+    const Store& store, Clock::time_point now, const std::vector<RemoteIdSighting>& remote_ids = {},
+    const std::vector<lightbridge::AircraftPtr>& lightbridge_aircraft = {}) {
     std::map<std::string, Detection> rows;
     const auto links = store.clusters(now);
     const auto packets = store.packets(now);
@@ -666,6 +678,40 @@ inline std::map<std::string, Detection> detections(
                     if (const auto* expected = known_group(row.packet->model))
                         row.conflict = !compatible(region.timing->timing_group, expected);
     }
+    // Lightbridge aircraft: one row each. The Lightbridge link-only row whose captures can hold
+    // the aircraft's channel is folded into it, when exactly one such link exists and no other
+    // aircraft claims it; otherwise the link keeps its own row and the page relates the two.
+    {
+        std::vector<const lightbridge::Aircraft*> current;
+        for (const auto& a : lightbridge_aircraft)
+            if (a && lightbridge_current(*a, now) && lightbridge_hz(*a) > 0) current.push_back(a.get());
+        std::vector<std::vector<std::size_t>> fits(current.size());
+        std::vector<int> claims(links.size());
+        for (std::size_t k = 0; k < current.size(); ++k) {
+            const double hz = lightbridge_hz(*current[k]);
+            for (std::size_t l = 0; l < links.size(); ++l)
+                if (!folded[l] && links[l].group == "32.8kHz" && hz >= links[l].low - link_join_hz &&
+                    hz <= links[l].high + link_join_hz && (hz < 3e9) == (links[l].low < 3e9)) {
+                    fits[k].push_back(l);
+                    ++claims[l];
+                }
+        }
+        for (std::size_t k = 0; k < current.size(); ++k) {
+            const auto& a = *current[k];
+            const auto id = lightbridge::row_id(a.id);
+            auto& row = rows[id];
+            row.id = id;
+            for (const auto& p : lightbridge_aircraft) if (p.get() == &a) row.lightbridge = p;
+            row.group = "32.8kHz";
+            row.candidates = candidates_for(row.group);
+            row.band = lightbridge_hz(a) < 3e9 ? "2.4 GHz" : "5 GHz";
+            if (fits[k].size() == 1 && claims[fits[k].front()] == 1) {
+                attach(row, links[fits[k].front()]);
+                folded[fits[k].front()] = true;
+                row.band = lightbridge_hz(a) < 3e9 ? "2.4 GHz" : "5 GHz";
+            }
+        }
+    }
     for (std::size_t link = 0; link < links.size(); ++link) {
         if (folded[link]) continue;
         auto& row = rows[links[link].id];
@@ -707,6 +753,12 @@ inline std::string group_words(const std::string& group) {
 }
 
 inline std::string display_identity(const Detection& row) {
+    if (row.lightbridge && !row.packet) {
+        const auto& a = *row.lightbridge;
+        std::string out = "Lightbridge downlink, " + lightbridge::key_text(a.key);
+        if (!a.session.empty()) out += ", session " + a.session.substr(0, 12);
+        return out;
+    }
     if (!row.packet) {
         if (!row.remote_id.empty()) return "Remote ID broadcast";
         if (row.universal && row.universal->classifier_only) return "Classifier only (" + row.universal->type + ")";

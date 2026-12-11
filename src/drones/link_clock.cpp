@@ -1,4 +1,5 @@
 #include "link_clock.hpp"
+#include "symbol_timing.hpp"
 
 #include <algorithm>
 #include <array>
@@ -266,7 +267,7 @@ std::optional<Estimate> measure(Link link, const std::complex<float>* blocks, st
 
 std::optional<Estimate> measure(Link link, const std::complex<float>* const* blocks, std::size_t block_len,
                                 const std::size_t* starts, std::size_t count, double rate) {
-    if (!(rate >= 20e6 && rate <= 25e6) || count < 4 || !blocks || !starts) return std::nullopt;
+    if (!symbol_timing::supported_rate(rate) || count < 4 || !blocks || !starts) return std::nullopt;
     const auto p = params(link);
     const auto lag = static_cast<std::size_t>(std::lround(p.n_fft * rate / p.base_rate));
     const auto window = std::max<std::size_t>(8, static_cast<std::size_t>(.9 * p.prefix * rate / p.base_rate));

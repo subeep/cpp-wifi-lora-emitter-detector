@@ -23,6 +23,7 @@ std::vector<uint8_t> beacon(const std::string& name="lab",bool client=false){
 EnrolmentBatch batch(uint64_t seq,const std::string& name="lab",double cfo=1,bool client=false){
     EnrolmentBatch b;auto& c=b.capture;c.run_id="fixture";c.radio_session=1;c.capture_seq=seq;c.source="live";c.band="wifi_2g4";c.channel=1;c.channel_hz=2412e6;c.sample_rate_hz=20e6;c.samples_received=c.analysed_samples=20000000;c.processed=true;c.host_before_ns=int64_t(1000+seq*2)*1000000000LL;c.host_after_ns=c.host_before_ns+1000;c.device="Fixture receiver";c.antenna="RX2";c.gain_db=20;
     auto f=wifi_security::make_frame_event(c,100,20000,"OFDM",6,false,beacon(name,client),true);f.bandwidth_hz=20e6;
+    f.power_db = -50 + double(seq);
     wifi_fingerprint::WifiFingerprint fp;fp.cfo_ppm=cfo;fp.irr_db=-30;fp.dc_dbc=-40;fp.dc_ang_deg=179;fp.iq_eps=.01;fp.iq_phi_deg=1;fp.snr_db=30;fp.evm_pct=10;fp.sync_corr=.95;fp.n_samp=128;
     b.observations.push_back({f,fp});return b;
 }
@@ -48,11 +49,13 @@ int main(){
     const auto live=(root/"live").string();
     {
         WifiEnrolment e(live);check(e.submit(batch(1)),"capture admitted");auto r=row(e);
+        check(r.last_power_dbfs == -49, "Verified reception publishes its measured power");
         check(r.enrolment&&r.enrolment->policy=="unreviewed"&&!r.enrolment->imported,"new identity unreviewed");
         check(r.identity&&r.identity->ssid=="lab"&&r.reading_count==1,"digital identity and same-burst RF saved");
         check(r.enrolment->history.size()==1&&r.enrolment->history[0].kind=="Discovered","single discovery event");
         e.submit(batch(1));r=row(e);check(r.enrolment->observations==1,"duplicate capture idempotent");
         auto duplicate=batch(2);duplicate.observations.push_back(duplicate.observations.front());e.submit(std::move(duplicate));r=row(e);check(r.enrolment->observations==2,"duplicate burst idempotent");
+        check(r.last_power_dbfs == -48, "New reception refreshes the displayed power");
         send(e,"acknowledge");check(row(e).enrolment->policy=="acknowledged","acknowledge is not approve");
         send(e,"approve");check(row(e).enrolment->policy=="approved","explicit approval saved");
         send(e,"note");check(row(e).enrolment->alias=="Office","operator label saved");
@@ -81,6 +84,7 @@ int main(){
     }
     {
         WifiEnrolment e(live);auto r=row(e);check(r.enrolment->policy=="disallowed"&&r.enrolment->alias=="Office","policy and notes survive restart");
+        check(!r.last_power_dbfs, "Historical identity does not fabricate a live power reading");
         check(r.enrolment->reference_version==1&&r.enrolment->profiles[0].review,"reference and review survive restart");
         check(!r.enrolment->imported,"discovered identity never becomes imported on restart");
         send(e,"approve");check(row(e).enrolment->profiles[0].review,"approval does not clear conflict");

@@ -46,12 +46,14 @@ class WorkerProtocolTests(unittest.TestCase):
 
     def _serve(self, serve, sock):
         try:
-            serve(sock, str(PACKAGE))
+            with sock:
+                serve(sock, str(PACKAGE))
         except (EOFError, OSError):
             pass
 
     def tearDown(self):
         self.app.close()
+        self.thread.join(timeout=5)
 
     def test_handshake_carries_types_models_and_accuracy(self):
         h = self.hello
@@ -90,8 +92,23 @@ class WorkerProtocolTests(unittest.TestCase):
         self.assertIn('refused', capture['reason'])
         self.assertEqual(r['universal']['interval']['types'], {})
 
+    def test_wideband_input_preserves_clock_and_preview(self):
+        rng = np.random.default_rng(44)
+        for i, sign in enumerate([-1, 1]):
+            x = (.01 * (rng.normal(size=400000) + 1j * rng.normal(size=400000))
+                 + .02 * np.exp(2j * np.pi * sign * 18e6 * np.arange(400000) / 50e6))
+            frame(self.app, dict(request(i, n=2, rate=50e6), want_stft_preview=True), x)
+            r = json.loads(reply(self.app))
+            self.assertEqual(r['status'], 'ok')
+            self.assertEqual(r['request']['sample_rate_hz'], 50e6)
+            self.assertEqual(r['stft_preview']['rate_hz'], 20e6)
+            self.assertEqual(r['selected_offset_hz'], sign * 12.5e6)
+            self.assertEqual(len(reply(self.app)), 160000)
+            self.assertEqual('capture' in r['universal'], i == 1)
+        self.assertEqual(r['universal']['capture']['intervals'], 2)
+
     def test_other_rates_are_refused(self):
-        frame(self.app, request(0, rate=50e6), np.zeros(400000, np.complex64))
+        frame(self.app, request(0, rate=48e6), np.zeros(384000, np.complex64))
         r = json.loads(reply(self.app))
         self.assertEqual(r['status'], 'insufficient_evidence')
         self.assertNotIn('universal', r)

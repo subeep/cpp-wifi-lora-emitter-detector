@@ -29,6 +29,38 @@ int main(){
     c.device_time_ns=32000000;c.capture_seq++;
     a.observe(iq,c);wait_until([&]{return a.native.snapshot().samples>=240000;});
     require(a.native.snapshot().discontinuities==1&&a.native.snapshot().o4_windows==1,"gap did not reset context");
+    // Submit a 50 MS/s coordinated cycle back-to-back, without letting the
+    // queue drain between the standard visits and the longer priority visit.
+    {
+        auto burst=c;
+        burst.retuned=true;
+        burst.sample_rate_hz=50e6;
+        a.native_max_capture_s=3600.;
+        a.native_priority=[](uint64_t seq){return seq==101;};
+        std::vector<std::complex<float>> ordinary(8400000), extended(50400000);
+        const auto before=a.native.snapshot();
+        const auto started=std::chrono::steady_clock::now();
+        for(uint64_t seq=100;seq<104;++seq){
+            const auto& input=seq==101?extended:ordinary;
+            burst.capture_seq=seq;
+            burst.device_time_ns=seq*2000000000ULL;
+            burst.samples_received=input.size();
+            a.observe(input,burst);
+        }
+        const auto offered=3*ordinary.size()+extended.size();
+        wait_until([&]{auto n=a.native.snapshot();return n.samples+n.dropped>=before.samples+before.dropped+offered;});
+        const auto end=a.native.snapshot();
+        std::cout<<"50 MS/s burst offered="<<offered<<" processed="<<end.samples-before.samples
+                 <<" dropped="<<end.dropped-before.dropped<<" full="<<end.dropped_full
+                 <<" busy="<<end.dropped_busy<<" invalid="<<end.dropped_invalid
+                 <<" displaced="<<end.displaced_chunks<<" last_latency_ms="<<end.end_to_end_ms
+                 <<" drain_ms="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count()<<std::endl;
+        require(end.samples==before.samples+offered && end.dropped==before.dropped &&
+                end.analysis_errors==before.analysis_errors && end.priority_chunks==7,
+                "50 MS/s cycle lost samples");
+        a.native_priority=nullptr;
+        a.native_max_capture_s=.160;
+    }
     // A whole visit arrives as consecutive <=160 ms chunks; all of them must reach the backend.
     {
         const auto before=a.native.snapshot();
@@ -57,13 +89,13 @@ int main(){
         c.device_time_ns+=2000000000;c.capture_seq=followup_seq;c.samples_received=followup.size();
         a.observe(followup,c);
         const auto served=a.native.snapshot();
-        require(served.priority_chunks==7,"follow-up capture was not accepted whole");
+        require(served.priority_chunks==flooded.priority_chunks+7,"follow-up capture was not accepted whole");
         require(served.displaced_chunks>0&&served.dropped_full>=flooded.dropped_full+served.displaced_chunks,
                 "waiting ordinary chunks were not displaced and counted");
         require(served.queue_depth<=drone::kNativeQueueChunks,"priority must not exceed the queue bound");
         c.device_time_ns+=2000000000;c.capture_seq++;c.samples_received=visit.size();
         a.observe(visit,c);
-        require(a.native.snapshot().priority_chunks==7,"an ordinary capture must not be given priority");
+        require(a.native.snapshot().priority_chunks==served.priority_chunks,"an ordinary capture must not be given priority");
         a.native_priority=nullptr;
     }
     a.stop_unified();a.stop_unified();
